@@ -1,0 +1,85 @@
+import { Router } from 'express';
+import multer from 'multer';
+import { requireAuth, type AuthenticatedRequest } from '../middleware/authMiddleware.js';
+import {
+  getActiveResume,
+  getActiveResumeExtraction,
+  removeActiveResume,
+  ResumeServiceError,
+  uploadAndProcessResume,
+} from '../services/resumeService.js';
+
+export const resumeRouter = Router();
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 8 * 1024 * 1024, // Hard cap at 8MB so our 5MB validator returns a clean error message
+  },
+});
+
+resumeRouter.use(requireAuth);
+
+resumeRouter.get('/', (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const extraction = getActiveResumeExtraction(userId);
+  if (extraction) {
+    res.json(extraction);
+    return;
+  }
+  const resume = getActiveResume(userId);
+  res.json({ resume, extractedProfile: null, warnings: [] });
+});
+
+resumeRouter.post('/upload', (req: AuthenticatedRequest, res) => {
+  upload.single('resume')(req, res, async (multerErr) => {
+    if (multerErr) {
+      if (multerErr instanceof multer.MulterError && multerErr.code === 'LIMIT_FILE_SIZE') {
+        res.status(400).json({
+          error: 'File size exceeds the 5 MB limit.',
+          stage: 'upload_failed',
+        });
+        return;
+      }
+      res.status(400).json({
+        error: 'Failed to receive the uploaded file.',
+        stage: 'upload_failed',
+      });
+      return;
+    }
+
+    if (!req.file) {
+      res.status(400).json({
+        error: 'Please select a PDF or DOCX resume file to upload.',
+        stage: 'upload_failed',
+      });
+      return;
+    }
+
+    try {
+      const result = await uploadAndProcessResume(
+        req.user!.id,
+        req.file.originalname,
+        req.file.buffer
+      );
+      res.status(201).json(result);
+    } catch (err) {
+      if (err instanceof ResumeServiceError) {
+        res.status(err.statusCode).json({
+          error: err.message,
+          stage: err.stage,
+        });
+        return;
+      }
+      res.status(500).json({
+        error: 'An unexpected error occurred while processing your resume.',
+        stage: 'processing_failed',
+      });
+    }
+  });
+});
+
+resumeRouter.delete('/', (req: AuthenticatedRequest, res) => {
+  const removed = removeActiveResume(req.user!.id);
+  res.json({ removed });
+});

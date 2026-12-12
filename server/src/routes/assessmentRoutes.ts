@@ -1,0 +1,89 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { requireAuth, type AuthenticatedRequest } from '../middleware/authMiddleware.js';
+import {
+  generateDynamicAssessmentQuestions,
+  getAssessmentCategories,
+  getPracticeQuestions,
+  listAssessmentAttempts,
+  listBookmarkedAssessmentQuestions,
+  submitAssessmentAttempt,
+  toggleBookmarkAssessmentQuestion,
+} from '../services/assessmentService.js';
+import type { AssessmentCategory, DifficultyLevel } from '../types/index.js';
+
+export const assessmentRouter = Router();
+assessmentRouter.use(requireAuth);
+
+assessmentRouter.get('/meta', (req: AuthenticatedRequest, res) => {
+  res.json({
+    categories: getAssessmentCategories(),
+    attempts: listAssessmentAttempts(req.user!.id),
+    bookmarks: listBookmarkedAssessmentQuestions(req.user!.id),
+  });
+});
+
+assessmentRouter.get('/questions', async (req: AuthenticatedRequest, res) => {
+  const category = (req.query.category as AssessmentCategory) || 'sql_databases';
+  const difficulty = (req.query.difficulty as DifficultyLevel | 'mixed') || 'mixed';
+  const limit = Number(req.query.limit || 5);
+  const mode = req.query.mode === 'bank' ? 'bank' : 'ai';
+
+  if (mode === 'bank') {
+    const questions = getPracticeQuestions(category, difficulty, limit).map((q) => ({
+      ...q,
+      source: 'verified_bank' as const,
+    }));
+    res.json({ questions, source: 'verified_bank' });
+    return;
+  }
+
+  const result = await generateDynamicAssessmentQuestions(req.user!.id, {
+    category,
+    difficulty,
+    count: limit,
+    customTopic: typeof req.query.topic === 'string' ? req.query.topic : undefined,
+    targetRole: typeof req.query.role === 'string' ? req.query.role : undefined,
+  });
+  res.json(result);
+});
+
+assessmentRouter.post('/submit', (req: AuthenticatedRequest, res) => {
+  const schema = z.object({
+    category: z.string(),
+    difficulty: z.enum(['beginner', 'intermediate', 'advanced', 'mixed']),
+    questionIds: z.array(z.string()).min(1),
+    questions: z.array(z.any()).optional(),
+    answers: z.array(z.number().int()),
+    timeTakenSeconds: z.number().min(0),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid assessment submission.' });
+    return;
+  }
+  const attempt = submitAssessmentAttempt(req.user!.id, {
+    ...parsed.data,
+    category: parsed.data.category as AssessmentCategory,
+  });
+  res.status(201).json({ attempt });
+});
+
+assessmentRouter.post('/bookmark', (req: AuthenticatedRequest, res) => {
+  const schema = z.object({
+    questionId: z.string(),
+    bookmarked: z.boolean(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid bookmark request.' });
+    return;
+  }
+  const ok = toggleBookmarkAssessmentQuestion(
+    req.user!.id,
+    parsed.data.questionId,
+    parsed.data.bookmarked,
+    req.body?.question
+  );
+  res.json({ ok });
+});

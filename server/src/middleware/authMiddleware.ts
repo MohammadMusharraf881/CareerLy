@@ -1,0 +1,33 @@
+import type { Request, Response, NextFunction } from 'express';
+import { getUserBySessionToken } from '../services/authService.js';
+import type { User } from '../types/index.js';
+
+export const SESSION_COOKIE_NAME = 'careerly_session';
+
+export interface AuthenticatedRequest extends Request {
+  user?: User;
+  sessionToken?: string;
+}
+
+export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const cookieToken = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  const authHeader = req.headers.authorization;
+  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+  const token = cookieToken || bearerToken;
+
+  if (!token) {
+    res.status(401).json({ error: 'Authentication required. Please log in.' });
+    return;
+  }
+
+  const user = getUserBySessionToken(token);
+  if (!user) {
+    res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+    res.status(401).json({ error: 'Your session has expired or is invalid. Please log in again.' });
+    return;
+  }
+
+  req.user = user;
+  req.sessionToken = token;
+  next();
+}

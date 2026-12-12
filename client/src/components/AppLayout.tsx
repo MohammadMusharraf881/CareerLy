@@ -1,0 +1,458 @@
+import { useEffect, useState } from 'react';
+import { NavLink, Outlet, useNavigate, Link } from 'react-router-dom';
+import {
+  LayoutDashboard,
+  UserCheck,
+  FileText,
+  Settings,
+  LogOut,
+  Bell,
+  Menu,
+  X,
+  Target,
+  MessageSquare,
+  ChevronDown,
+  FileEdit,
+  Map,
+  PlayCircle,
+  ClipboardCheck,
+  Compass,
+  Bot,
+  Search,
+  Sparkles,
+  Scale,
+  BellRing,
+  Building2,
+  BarChart3,
+  ShieldCheck,
+  Flag,
+  Globe,
+  BookOpen,
+  Users,
+  Network,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { api } from '../api/client';
+
+const NAV_ITEMS = [
+  { to: '/dashboard', label: 'Overview', icon: LayoutDashboard },
+  { to: '/prep-dashboard', label: 'Preparation Hub', icon: Compass },
+  { to: '/profile', label: 'My Career Profile', icon: UserCheck },
+  { to: '/resume', label: 'Resume Upload', icon: FileText },
+];
+
+const DISCOVERY_NAV_ITEMS = [
+  { to: '/discover', label: 'Discover Jobs', icon: Search },
+  { to: '/recommendations', label: 'Recommended For You', icon: Sparkles },
+  { to: '/jobs', label: 'Saved Jobs & Tracker', icon: Target },
+  { to: '/compare', label: 'Job Comparison', icon: Scale },
+  { to: '/alerts', label: 'Job Alerts', icon: BellRing },
+  { to: '/companies', label: 'Company Explorer', icon: Building2 },
+  { to: '/discovery-analytics', label: 'Discovery Analytics', icon: BarChart3 },
+];
+
+const PREP_NAV_ITEMS = [
+  { to: '/resume-improvement', label: 'Resume Studio', icon: FileEdit },
+  { to: '/roadmaps', label: 'Learning Roadmaps', icon: Map },
+  { to: '/interview-prep', label: 'Interview Prep', icon: MessageSquare },
+  { to: '/mock-interview', label: 'Mock Interviews', icon: PlayCircle },
+  { to: '/assessments', label: 'Assessment Practice', icon: ClipboardCheck },
+  { to: '/assistant', label: 'Career Assistant', icon: Bot },
+];
+
+const INTELLIGENCE_NAV_ITEMS = [
+  { to: '/career-analytics', label: 'Career Analytics', icon: BarChart3 },
+  { to: '/readiness', label: 'Readiness & Actions', icon: ShieldCheck },
+  { to: '/goals', label: 'Goals & Reports', icon: Flag },
+];
+
+const ECOSYSTEM_NAV_ITEMS = [
+  { to: '/portfolio', label: 'Career Portfolio', icon: Globe },
+  { to: '/learning-resources', label: 'Learning & Transitions', icon: BookOpen },
+  { to: '/mentors', label: 'Mentor Network', icon: Users },
+  { to: '/ecosystem', label: 'Ecosystem & Campus', icon: Network },
+];
+
+const ACCOUNT_NAV_ITEMS = [
+  { to: '/settings', label: 'Settings', icon: Settings },
+];
+
+export function AppLayout() {
+  const { user, logout } = useAuth();
+  const { showToast } = useToast();
+  const navigate = useNavigate();
+
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<
+    Array<{ id: string; message: string; type: 'info' | 'warning' | 'success'; path: string }>
+  >([]);
+
+  useEffect(() => {
+    api.dashboard
+      .get()
+      .then((d) => setNotifications(d.notifications))
+      .catch(() => {});
+  }, []);
+
+  const handleLogout = async () => {
+    await logout();
+    showToast('You have been logged out.', 'info');
+    navigate('/login');
+  };
+
+  const initials = (user?.fullName || 'U')
+    .split(' ')
+    .map((p) => p[0])
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
+
+  const SidebarContent = (
+    <div className="flex flex-col h-full bg-white border-r border-slate-200 w-64">
+      <div className="h-16 flex items-center gap-2.5 px-6 border-b border-slate-200">
+        <div className="h-8 w-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-bold text-sm shadow-sm">
+          C
+        </div>
+        <span className="text-lg font-bold tracking-tight text-slate-900">Careerly</span>
+        <span className="ml-auto text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+          Phase 5
+        </span>
+      </div>
+
+      <nav className="flex-1 px-3 py-5 space-y-1 overflow-y-auto" aria-label="Primary navigation">
+        <p className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          Foundation
+        </p>
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              onClick={() => setMobileMenuOpen(false)}
+              className={({ isActive }) =>
+                `flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                  isActive
+                    ? 'bg-indigo-50 text-indigo-700'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`
+              }
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              <span>{item.label}</span>
+            </NavLink>
+          );
+        })}
+
+        <div className="pt-4">
+          <p className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Job Discovery
+          </p>
+          <div className="space-y-1">
+            {DISCOVERY_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                      isActive
+                        ? 'bg-indigo-50 text-indigo-700'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`
+                  }
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </NavLink>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="pt-4">
+          <p className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Preparation &amp; Growth
+          </p>
+          <div className="space-y-1">
+            {PREP_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                      isActive
+                        ? 'bg-indigo-50 text-indigo-700'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`
+                  }
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </NavLink>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="pt-4">
+          <p className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Career Intelligence
+          </p>
+          <div className="space-y-1">
+            {INTELLIGENCE_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                      isActive
+                        ? 'bg-indigo-50 text-indigo-700'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`
+                  }
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </NavLink>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="pt-4">
+          <p className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Ecosystem
+          </p>
+          <div className="space-y-1">
+            {ECOSYSTEM_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                      isActive
+                        ? 'bg-indigo-50 text-indigo-700'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`
+                  }
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </NavLink>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="pt-4">
+          <p className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Account
+          </p>
+          {ACCOUNT_NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                onClick={() => setMobileMenuOpen(false)}
+                className={({ isActive }) =>
+                  `flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                    isActive
+                      ? 'bg-indigo-50 text-indigo-700'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`
+                }
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{item.label}</span>
+              </NavLink>
+            );
+          })}
+        </div>
+      </nav>
+
+      <div className="p-3 border-t border-slate-200">
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-rose-50 hover:text-rose-700 transition-colors"
+        >
+          <LogOut className="h-4 w-4" />
+          <span>Log out</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen flex bg-slate-50">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:block shrink-0">{SidebarContent}</aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <div className="relative z-50 flex flex-col">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Close navigation menu"
+              className="absolute top-4 right-3 p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            {SidebarContent}
+          </div>
+        </div>
+      )}
+
+      {/* Main Column */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Topbar */}
+        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between sticky top-0 z-30">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="lg:hidden flex items-center gap-2">
+              <div className="h-7 w-7 rounded-md bg-indigo-600 flex items-center justify-center text-white font-bold text-xs">
+                C
+              </div>
+              <span className="font-bold text-slate-900">Careerly</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 ml-auto">
+            {/* Notifications */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifOpen((o) => !o);
+                  setUserMenuOpen(false);
+                }}
+                aria-label="Notifications"
+                className="relative p-2 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <Bell className="h-5 w-5" />
+                {notifications.length > 0 && (
+                  <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-indigo-600" />
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl border border-slate-200 shadow-lg py-2 z-40">
+                  <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      Notifications
+                    </span>
+                    <span className="text-xs text-slate-400">{notifications.length}</span>
+                  </div>
+                  {notifications.length === 0 ? (
+                    <p className="px-4 py-4 text-sm text-slate-500">You are all caught up.</p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {notifications.map((n) => (
+                        <Link
+                          key={n.id}
+                          to={n.path}
+                          onClick={() => setNotifOpen(false)}
+                          className="block px-4 py-3 text-sm text-slate-700 hover:bg-slate-50"
+                        >
+                          {n.message}
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* User Menu */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setUserMenuOpen((o) => !o);
+                  setNotifOpen(false);
+                }}
+                className="flex items-center gap-2.5 pl-2 pr-3 py-1.5 rounded-lg hover:bg-slate-100 transition-colors"
+              >
+                <div className="h-8 w-8 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center text-xs font-semibold">
+                  {initials}
+                </div>
+                <div className="hidden sm:block text-left">
+                  <p className="text-sm font-medium text-slate-900 leading-tight">
+                    {user?.fullName}
+                  </p>
+                  <p className="text-xs text-slate-500 leading-tight">{user?.email}</p>
+                </div>
+                <ChevronDown className="h-4 w-4 text-slate-400" />
+              </button>
+
+              {userMenuOpen && (
+                <div className="absolute right-0 mt-2 w-56 bg-white rounded-xl border border-slate-200 shadow-lg py-1.5 z-40">
+                  <div className="px-4 py-2 border-b border-slate-100 sm:hidden">
+                    <p className="text-sm font-medium text-slate-900">{user?.fullName}</p>
+                    <p className="text-xs text-slate-500 truncate">{user?.email}</p>
+                  </div>
+                  <Link
+                    to="/profile"
+                    onClick={() => setUserMenuOpen(false)}
+                    className="block px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                  >
+                    My Career Profile
+                  </Link>
+                  <Link
+                    to="/settings"
+                    onClick={() => setUserMenuOpen(false)}
+                    className="block px-4 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                  >
+                    Account Settings
+                  </Link>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="w-full text-left px-4 py-2 text-sm text-rose-600 hover:bg-rose-50"
+                  >
+                    Log out
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Page Content */}
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto">
+          <Outlet />
+        </main>
+      </div>
+    </div>
+  );
+}
