@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react';
 import { GraduationCap, Building, Globe2, ShieldCheck } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { useToast } from '../context/ToastContext';
+import { ErrorStateCard, LoadingSkeleton } from '../components/ui/StateBanner';
 
 export function EcosystemHubPage() {
   const { showToast } = useToast();
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [institutions, setInstitutions] = useState<any[]>([]);
   const [employerJobs, setEmployerJobs] = useState<any[]>([]);
   const [settings, setSettings] = useState<any>(null);
@@ -20,6 +23,8 @@ export function EcosystemHubPage() {
   const [empDesc, setEmpDesc] = useState('');
 
   const loadAll = () => {
+    setLoading(true);
+    setLoadError('');
     Promise.all([
       api.ecosystem.institutions(),
       api.ecosystem.employerJobs(),
@@ -31,7 +36,11 @@ export function EcosystemHubPage() {
         setSettings(sRes.settings);
         setAuditLogs(sRes.auditLogs);
       })
-      .catch(() => {});
+      .catch((err) => {
+        const msg = err instanceof ApiError ? err.message : 'Failed to load ecosystem hub.';
+        setLoadError(msg);
+      })
+      .finally(() => setLoading(false));
   };
 
   useEffect(() => {
@@ -87,10 +96,22 @@ export function EcosystemHubPage() {
   };
 
   const handleUpdateSettings = async (patch: any) => {
-    const res = await api.ecosystem.updateSettings(patch);
-    setSettings(res.settings);
-    showToast('Ecosystem preferences updated!', 'success');
+    try {
+      const res = await api.ecosystem.updateSettings(patch);
+      setSettings(res.settings);
+      showToast('Ecosystem preferences updated!', 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Failed to update settings.', 'error');
+    }
   };
+
+  if (loading) {
+    return <LoadingSkeleton rows={3} />;
+  }
+
+  if (loadError) {
+    return <ErrorStateCard message={loadError} onRetry={loadAll} />;
+  }
 
   return (
     <div className="space-y-8">

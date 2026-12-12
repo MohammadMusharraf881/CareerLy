@@ -54,8 +54,29 @@ ecosystemRouter.get('/portfolio', (req: AuthenticatedRequest, res) => {
 });
 
 ecosystemRouter.put('/portfolio', (req: AuthenticatedRequest, res) => {
+  const schema = z.object({
+    slug: z.string().min(2).max(80).optional(),
+    headline: z.string().max(240).optional(),
+    isPublic: z.boolean().optional(),
+    visibility: z
+      .object({
+        showSummary: z.boolean().optional(),
+        showExperience: z.boolean().optional(),
+        showProjects: z.boolean().optional(),
+        showSkills: z.boolean().optional(),
+        showEducation: z.boolean().optional(),
+        showCertifications: z.boolean().optional(),
+        showAchievements: z.boolean().optional(),
+      })
+      .optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid portfolio settings.' });
+    return;
+  }
   try {
-    const updated = updatePortfolioSettings(req.user!.id, req.body);
+    const updated = updatePortfolioSettings(req.user!.id, parsed.data);
     res.json({ portfolio: updated });
   } catch {
     res.status(400).json({ error: 'Slug may already be in use or invalid.' });
@@ -169,7 +190,18 @@ ecosystemRouter.post('/mentors/sessions', (req: AuthenticatedRequest, res) => {
 });
 
 ecosystemRouter.patch('/mentors/sessions/:id', (req: AuthenticatedRequest, res) => {
-  const updated = updateMentoringSession(req.user!.id, String(req.params.id), req.body);
+  const schema = z.object({
+    status: z.enum(['requested', 'confirmed', 'completed', 'cancelled', 'rescheduled']).optional(),
+    scheduledAt: z.string().max(80).optional(),
+    feedbackRating: z.number().int().min(1).max(5).optional(),
+    feedbackComment: z.string().max(2000).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid session update.' });
+    return;
+  }
+  const updated = updateMentoringSession(req.user!.id, String(req.params.id), parsed.data);
   if (!updated) {
     res.status(404).json({ error: 'Session not found.' });
     return;
@@ -324,5 +356,18 @@ ecosystemRouter.get('/settings', (req: AuthenticatedRequest, res) => {
 });
 
 ecosystemRouter.put('/settings', (req: AuthenticatedRequest, res) => {
-  res.json({ settings: updateEcosystemSettings(req.user!.id, req.body) });
+  const schema = z.object({
+    preferredLanguage: z.string().max(40).optional(),
+    country: z.string().max(80).optional(),
+    currency: z.string().max(16).optional(),
+    candidateDiscoveryConsent: z.boolean().optional(),
+    integrations: z.record(z.boolean()).optional(),
+    planTier: z.string().max(40).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid ecosystem settings.' });
+    return;
+  }
+  res.json({ settings: updateEcosystemSettings(req.user!.id, parsed.data) });
 });

@@ -2,10 +2,17 @@ import { useEffect, useState } from 'react';
 import { Flag, Plus, CheckSquare, Square, Trash2, Download, Shield } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { useToast } from '../context/ToastContext';
+import { ConfirmModal } from '../components/ui/ConfirmModal';
+import { ErrorStateCard, LoadingSkeleton } from '../components/ui/StateBanner';
 
 export function GoalsAndReportsPage() {
   const { showToast } = useToast();
   const [goals, setGoals] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [pendingDeleteGoal, setPendingDeleteGoal] = useState<any>(null);
+  const [deleting, setDeleting] = useState(false);
+
   const [title, setTitle] = useState('');
   const [targetRole, setTargetRole] = useState('Data Analyst');
   const [targetDate, setTargetDate] = useState('');
@@ -18,13 +25,23 @@ export function GoalsAndReportsPage() {
   );
   const [includeInTrends, setIncludeInTrends] = useState(true);
 
-  useEffect(() => {
+  const loadData = () => {
+    setLoading(true);
+    setLoadError('');
     Promise.all([api.intelligence.goals(), api.intelligence.getPrivacy()])
       .then(([gRes, pRes]) => {
         setGoals(gRes.goals);
         setIncludeInTrends(pRes.privacy.includeInTrends);
       })
-      .catch(() => {});
+      .catch((err) => {
+        const msg = err instanceof ApiError ? err.message : 'Failed to load goals & reports.';
+        setLoadError(msg);
+      })
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadData();
   }, []);
 
   const handleCreateGoal = async (e: React.FormEvent) => {
@@ -57,10 +74,19 @@ export function GoalsAndReportsPage() {
     }
   };
 
-  const handleDeleteGoal = async (id: string) => {
-    await api.intelligence.deleteGoal(id);
-    setGoals((prev) => prev.filter((g) => g.id !== id));
-    showToast('Goal deleted.', 'info');
+  const confirmDeleteGoal = async () => {
+    if (!pendingDeleteGoal) return;
+    setDeleting(true);
+    try {
+      await api.intelligence.deleteGoal(pendingDeleteGoal.id);
+      setGoals((prev) => prev.filter((g) => g.id !== pendingDeleteGoal.id));
+      showToast('Goal deleted.', 'info');
+      setPendingDeleteGoal(null);
+    } catch {
+      showToast('Failed to delete goal.', 'error');
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const handleGenerateReport = async () => {
@@ -84,9 +110,15 @@ export function GoalsAndReportsPage() {
   };
 
   const handlePrivacyToggle = async (nextVal: boolean) => {
+    const prev = includeInTrends;
     setIncludeInTrends(nextVal);
-    await api.intelligence.updatePrivacy({ includeInTrends: nextVal, defaultPeriod: reportPeriod });
-    showToast('Analytics privacy preference updated.', 'success');
+    try {
+      await api.intelligence.updatePrivacy({ includeInTrends: nextVal, defaultPeriod: reportPeriod });
+      showToast('Analytics privacy preference updated.', 'success');
+    } catch {
+      setIncludeInTrends(prev);
+      showToast('Failed to update privacy preference.', 'error');
+    }
   };
 
   return (
@@ -157,8 +189,17 @@ export function GoalsAndReportsPage() {
       </form>
 
       {/* Goals List */}
+      {loading ? (
+        <LoadingSkeleton rows={2} />
+      ) : loadError ? (
+        <ErrorStateCard message={loadError} onRetry={loadData} />
+      ) : (
       <div className="space-y-3">
-        {goals.map((g) => (
+        {goals.length === 0 ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-sm text-slate-500">
+            No career goals created yet. Add a target role and milestones above to track your progress.
+          </div>
+        ) : goals.map((g) => (
           <div key={g.id} className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -175,34 +216,37 @@ export function GoalsAndReportsPage() {
               </div>
               <button
                 type="button"
-                onClick={() => handleDeleteGoal(g.id)}
-                aria-label="Delete goal"
-                className="text-slate-400 hover:text-rose-600"
+                onClick={() => setPendingDeleteGoal(g)}
+                aria-label={`Delete goal ${g.title}`}
+                className="text-slate-400 hover:text-rose-600 p-1"
               >
                 <Trash2 className="h-4 w-4" />
               </button>
             </div>
             <div className="space-y-1.5">
               {g.milestones.map((m: any) => (
-                <div
+                <button
                   key={m.id}
+                  type="button"
+                  aria-pressed={m.completed}
                   onClick={() => handleToggleMilestone(g.id, m.id, !m.completed)}
-                  className="flex items-center gap-2 text-sm cursor-pointer hover:bg-slate-50 p-1.5 rounded"
+                  className="w-full text-left flex items-center gap-2 text-sm hover:bg-slate-50 p-1.5 rounded"
                 >
                   {m.completed ? (
-                    <CheckSquare className="h-4 w-4 text-emerald-600" />
+                    <CheckSquare className="h-4 w-4 text-emerald-600 shrink-0" />
                   ) : (
-                    <Square className="h-4 w-4 text-slate-400" />
+                    <Square className="h-4 w-4 text-slate-400 shrink-0" />
                   )}
                   <span className={m.completed ? 'line-through text-slate-400' : 'text-slate-800'}>
                     {m.title}
                   </span>
-                </div>
+                </button>
               ))}
             </div>
           </div>
         ))}
       </div>
+      )}
 
       {/* Career Growth Reports */}
       <section className="bg-white rounded-xl border border-slate-200 p-6 space-y-4">
@@ -273,6 +317,16 @@ export function GoalsAndReportsPage() {
           Enable trend insights
         </label>
       </section>
+
+      <ConfirmModal
+        open={Boolean(pendingDeleteGoal)}
+        title="Delete Career Goal?"
+        description={`Delete "${pendingDeleteGoal?.title || ''}" and its milestone progress?`}
+        confirmLabel="Delete Goal"
+        busy={deleting}
+        onConfirm={confirmDeleteGoal}
+        onCancel={() => setPendingDeleteGoal(null)}
+      />
     </div>
   );
 }

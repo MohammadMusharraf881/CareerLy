@@ -38,10 +38,11 @@ import type {
 export const discoveryRouter = Router();
 discoveryRouter.use(requireAuth);
 
-// Sync live public job feeds (Remotive / Arbeitnow)
+// Sync live job feeds (Adzuna India, Jooble India, Remotive, Arbeitnow)
 discoveryRouter.post('/sync', async (req: AuthenticatedRequest, res) => {
   const query = typeof req.body?.query === 'string' ? req.body.query : undefined;
-  const result = await syncPublicJobFeeds(query);
+  const location = typeof req.body?.location === 'string' ? req.body.location : undefined;
+  const result = await syncPublicJobFeeds(query, location);
   const alertsTriggered = runJobAlertsForUser(req.user!.id);
   res.json({ ...result, alertsTriggered });
 });
@@ -114,6 +115,9 @@ discoveryRouter.get('/search', (req: AuthenticatedRequest, res) => {
     total: result.total,
     page: result.page,
     limit: result.limit,
+    normalizedLocation: result.normalizedLocation,
+    alternatives: result.alternatives,
+    emptyMessage: result.emptyMessage,
   });
 });
 
@@ -204,8 +208,31 @@ discoveryRouter.post('/alerts/notifications/:id/read', (req: AuthenticatedReques
 });
 
 // Companies & Analytics
-discoveryRouter.get('/companies', (_req, res) => {
-  res.json({ companies: listCompanies() });
+discoveryRouter.get('/companies', (req, res) => {
+  const origin =
+    req.query.origin === 'indian' || req.query.origin === 'global_in_india'
+      ? req.query.origin
+      : undefined;
+  const categoryRaw = typeof req.query.category === 'string' ? req.query.category : '';
+  const validCategories = new Set([
+    'it_services',
+    'product_startup',
+    'global_tech_india',
+    'consulting_finance',
+  ]);
+  const category = validCategories.has(categoryRaw)
+    ? (categoryRaw as 'it_services' | 'product_startup' | 'global_tech_india' | 'consulting_finance')
+    : undefined;
+
+  res.json({
+    companies: listCompanies({
+      origin,
+      category,
+      location: typeof req.query.location === 'string' ? req.query.location : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      hiringOnly: req.query.hiringOnly === 'true',
+    }),
+  });
 });
 
 discoveryRouter.get('/analytics', (req: AuthenticatedRequest, res) => {

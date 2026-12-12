@@ -116,17 +116,26 @@ export async function registerUser(input: {
   const passwordHash = await hashPassword(input.password);
   const initialProfile = createEmptyProfile(fullName, email);
 
-  db.prepare(
-    `INSERT INTO users (id, full_name, email, password_hash, terms_accepted_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).run(userId, fullName, email, passwordHash, now, now, now);
+  let session: { token: string; expiresAt: string };
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.prepare(
+      `INSERT INTO users (id, full_name, email, password_hash, terms_accepted_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(userId, fullName, email, passwordHash, now, now, now);
 
-  db.prepare(
-    `INSERT INTO career_profiles (user_id, career_stage, profile_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(userId, initialProfile.careerStage, JSON.stringify(initialProfile), now, now);
+    db.prepare(
+      `INSERT INTO career_profiles (user_id, career_stage, profile_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(userId, initialProfile.careerStage, JSON.stringify(initialProfile), now, now);
 
-  const session = createSession(userId, false);
+    session = createSession(userId, false);
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+
   return {
     user: { id: userId, fullName, email, createdAt: now, updatedAt: now },
     token: session.token,
@@ -283,11 +292,13 @@ export async function deleteUserAccount(userId: string, password: string): Promi
     throw new AuthError('Incorrect password. Account deletion cancelled.', 403);
   }
 
-  // Delete user's uploaded resume files from disk
-  const userUploadDir = path.join(getUploadsDir(), userId);
-  if (fs.existsSync(userUploadDir)) {
+  // Delete authoritative DB records first (cascades sessions, profile, evidence, etc.)
+  db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+
+  // Then remove user's uploaded resume files from disk with path containment check
+  const uploadsRoot = path.resolve(getUploadsDir());
+  const userUploadDir = path.resolve(uploadsRoot, path.basename(userId));
+  if (userUploadDir.startsWith(`${uploadsRoot}${path.sep}`) && fs.existsSync(userUploadDir)) {
     fs.rmSync(userUploadDir, { recursive: true, force: true });
   }
-
-  db.prepare('DELETE FROM users WHERE id = ?').run(userId);
 }

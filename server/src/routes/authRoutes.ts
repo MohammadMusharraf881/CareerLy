@@ -9,38 +9,44 @@ import {
   updateAccountDetails,
 } from '../services/authService.js';
 import {
+  extractSessionToken,
+  getSessionCookieOptions,
   requireAuth,
   SESSION_COOKIE_NAME,
   type AuthenticatedRequest,
 } from '../middleware/authMiddleware.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
 
 export const authRouter = Router();
 
+const authRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  message: 'Too many authentication attempts. Please try again in a few minutes.',
+});
+
 const registerSchema = z.object({
-  fullName: z.string().min(1, 'Full name is required'),
-  email: z.string().min(1, 'Email is required'),
-  password: z.string().min(1, 'Password is required'),
-  confirmPassword: z.string().min(1, 'Confirm password is required'),
+  fullName: z.string().min(1, 'Full name is required').max(120, 'Full name is too long'),
+  email: z.string().min(1, 'Email is required').max(254, 'Email is too long'),
+  password: z.string().min(1, 'Password is required').max(128, 'Password is too long'),
+  confirmPassword: z.string().min(1, 'Confirm password is required').max(128, 'Password is too long'),
   termsAccepted: z.boolean(),
 });
 
 const loginSchema = z.object({
-  email: z.string().min(1, 'Email is required'),
-  password: z.string().min(1, 'Password is required'),
+  email: z.string().min(1, 'Email is required').max(254, 'Email is too long'),
+  password: z.string().min(1, 'Password is required').max(128, 'Password is too long'),
   rememberMe: z.boolean().optional(),
 });
 
 function setSessionCookie(res: import('express').Response, token: string, expiresAt: string, rememberMe: boolean) {
   res.cookie(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    path: '/',
+    ...getSessionCookieOptions(),
     ...(rememberMe ? { expires: new Date(expiresAt) } : {}),
   });
 }
 
-authRouter.post('/register', async (req, res) => {
+authRouter.post('/register', authRateLimiter, async (req, res) => {
   const parsed = registerSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid registration input.' });
@@ -60,7 +66,7 @@ authRouter.post('/register', async (req, res) => {
   }
 });
 
-authRouter.post('/login', async (req, res) => {
+authRouter.post('/login', authRateLimiter, async (req, res) => {
   const parsed = loginSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Email and password are required.' });
@@ -81,11 +87,11 @@ authRouter.post('/login', async (req, res) => {
 });
 
 authRouter.post('/logout', (req: AuthenticatedRequest, res) => {
-  const token = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  const token = extractSessionToken(req);
   if (token) {
     deleteSessionByToken(token);
   }
-  res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+  res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieOptions());
   res.json({ ok: true });
 });
 
@@ -94,7 +100,7 @@ authRouter.get('/me', requireAuth, (req: AuthenticatedRequest, res) => {
 });
 
 authRouter.patch('/account', requireAuth, (req: AuthenticatedRequest, res) => {
-  const schema = z.object({ fullName: z.string().min(1, 'Full name is required') });
+  const schema = z.object({ fullName: z.string().min(1, 'Full name is required').max(120, 'Full name is too long') });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid input.' });
@@ -114,7 +120,7 @@ authRouter.patch('/account', requireAuth, (req: AuthenticatedRequest, res) => {
 });
 
 authRouter.delete('/account', requireAuth, async (req: AuthenticatedRequest, res) => {
-  const schema = z.object({ password: z.string().min(1, 'Password is required to confirm deletion') });
+  const schema = z.object({ password: z.string().min(1, 'Password is required to confirm deletion').max(128) });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Password is required.' });
@@ -123,7 +129,7 @@ authRouter.delete('/account', requireAuth, async (req: AuthenticatedRequest, res
 
   try {
     await deleteUserAccount(req.user!.id, parsed.data.password);
-    res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+    res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieOptions());
     res.json({ ok: true });
   } catch (err) {
     if (err instanceof AuthError) {

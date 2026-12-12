@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Search,
   RefreshCw,
@@ -19,15 +19,19 @@ import type { DiscoveredJob } from '../types';
 export function DiscoverJobsPage() {
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const [jobs, setJobs] = useState<DiscoveredJob[]>([]);
   const [total, setTotal] = useState(0);
+  const [alternatives, setAlternatives] = useState<string[]>([]);
+  const [emptyMessage, setEmptyMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
   // Filters
-  const [query, setQuery] = useState('');
-  const [location, setLocation] = useState('');
+  const [query, setQuery] = useState(() => searchParams.get('query') || '');
+  const [companyFilter, setCompanyFilter] = useState(() => searchParams.get('company') || '');
+  const [location, setLocation] = useState(() => searchParams.get('location') || '');
   const [experienceLevel, setExperienceLevel] = useState('');
   const [employmentType, setEmploymentType] = useState('');
   const [workArrangement, setWorkArrangement] = useState('');
@@ -47,12 +51,14 @@ export function DiscoverJobsPage() {
   const [impDesc, setImpDesc] = useState('');
   const [importing, setImporting] = useState(false);
 
-  const runSearch = async () => {
+  const runSearch = async (overrideLocation?: string) => {
     setLoading(true);
+    const activeLoc = overrideLocation !== undefined ? overrideLocation : location;
     try {
       const res = await api.discovery.search({
         query,
-        location,
+        company: companyFilter || undefined,
+        location: activeLoc,
         experienceLevel,
         employmentType,
         workArrangement,
@@ -61,6 +67,8 @@ export function DiscoverJobsPage() {
       });
       setJobs(res.jobs);
       setTotal(res.total);
+      setAlternatives(res.alternatives || []);
+      setEmptyMessage(res.emptyMessage || '');
     } catch (err) {
       showToast(err instanceof ApiError ? err.message : 'Failed to search jobs.', 'error');
     } finally {
@@ -75,9 +83,10 @@ export function DiscoverJobsPage() {
   const handleSync = async () => {
     setSyncing(true);
     try {
-      const res = await api.discovery.sync(query || undefined);
+      const res = await api.discovery.sync(query || undefined, location || undefined);
+      const indiaNote = res.indiaCount > 0 ? ` (${res.indiaCount} India)` : '';
       showToast(
-        `Synced ${res.syncedCount} listing(s) from ${res.sourcesChecked.join(' & ')}.`,
+        `Synced ${res.syncedCount} listing(s)${indiaNote} from ${res.sourcesChecked.join(' & ')}.`,
         res.syncedCount > 0 ? 'success' : 'info'
       );
       await runSearch();
@@ -356,19 +365,82 @@ export function DiscoverJobsPage() {
       )}
 
       {/* Results */}
-      <div className="flex items-center justify-between text-xs text-slate-500">
-        <span>Showing {jobs.length} of {total} opportunity(ies)</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+        <span>
+          Showing {jobs.length} of {total} opportunity(ies)
+          {companyFilter && (
+            <>
+              {' '}for <strong>{companyFilter}</strong>{' '}
+              <button
+                type="button"
+                onClick={() => {
+                  setCompanyFilter('');
+                  navigate('/discover');
+                }}
+                className="text-indigo-600 hover:underline ml-1"
+              >
+                (Clear company)
+              </button>
+            </>
+          )}
+        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {['Bengaluru', 'Hyderabad', 'Pune', 'Mumbai', 'Delhi NCR', 'Chennai', 'Remote — India', 'All India'].map(
+            (hub) => (
+              <button
+                key={hub}
+                type="button"
+                onClick={() => {
+                  setLocation(hub);
+                  runSearch(hub);
+                }}
+                className={`px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
+                  location === hub
+                    ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-200 hover:text-indigo-700'
+                }`}
+              >
+                {hub}
+              </button>
+            )
+          )}
+        </div>
       </div>
 
       {loading ? (
         <div className="h-40 bg-slate-200 rounded-xl animate-pulse" />
       ) : jobs.length === 0 ? (
-        <div className="bg-white rounded-xl border border-slate-200 p-8 text-center">
-          <Briefcase className="h-10 w-10 text-slate-300 mx-auto mb-3" />
-          <h2 className="text-base font-semibold text-slate-900">No discovered jobs match yet</h2>
-          <p className="mt-1 text-sm text-slate-500 max-w-md mx-auto">
-            Click <strong>Sync Live Jobs</strong> above to fetch current listings from permitted public job APIs, or add an opportunity from an official company career page.
+        <div className="bg-white rounded-xl border border-slate-200 p-8 text-center space-y-3">
+          <Briefcase className="h-10 w-10 text-slate-300 mx-auto" />
+          <h2 className="text-base font-semibold text-slate-900">No verified jobs match yet</h2>
+          <p className="text-sm text-slate-500 max-w-lg mx-auto">
+            {emptyMessage ||
+              'Click Sync Live Jobs above to fetch current listings from configured job APIs, or import an official company career link.'}
           </p>
+          {alternatives.length > 0 && (
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <span className="text-xs text-slate-500">Try:</span>
+              {alternatives.map((alt) => (
+                <button
+                  key={alt}
+                  type="button"
+                  onClick={() => {
+                    setLocation(alt);
+                    runSearch(alt);
+                  }}
+                  className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                >
+                  {alt}
+                </button>
+              ))}
+              <Link
+                to="/companies"
+                className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:border-indigo-200"
+              >
+                Browse India Company Directory
+              </Link>
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-4">

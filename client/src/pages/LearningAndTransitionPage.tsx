@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { BookOpen, ExternalLink, CheckSquare, Square, Compass, Plus, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { useToast } from '../context/ToastContext';
+import { ConfirmModal } from '../components/ui/ConfirmModal';
+import { ErrorStateCard, LoadingSkeleton } from '../components/ui/StateBanner';
 
 const TRANSITION_TYPES = [
   'Student to Professional',
@@ -18,6 +20,9 @@ export function LearningAndTransitionPage() {
   const [resources, setResources] = useState<any[]>([]);
   const [plans, setPlans] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [deletePlanId, setDeletePlanId] = useState<string | null>(null);
+  const [deletingPlan, setDeletingPlan] = useState(false);
   const [ytTopic, setYtTopic] = useState('SQL Joins');
   const [ytVideos, setYtVideos] = useState<any[]>([]);
   const [ytNotice, setYtNotice] = useState('');
@@ -28,13 +33,22 @@ export function LearningAndTransitionPage() {
   const [targetRole, setTargetRole] = useState('Data Scientist');
   const [creating, setCreating] = useState(false);
 
-  useEffect(() => {
+  const loadAll = () => {
+    setLoading(true);
+    setLoadError('');
     Promise.all([api.ecosystem.learningResources(), api.ecosystem.transitions()])
       .then(([rRes, tRes]) => {
         setResources(rRes.resources);
         setPlans(tRes.plans);
       })
+      .catch((err) => {
+        setLoadError(err instanceof ApiError ? err.message : 'Failed to load learning resources.');
+      })
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadAll();
   }, []);
 
   const handleToggleResource = async (resId: string, completed: boolean) => {
@@ -64,10 +78,19 @@ export function LearningAndTransitionPage() {
     }
   };
 
-  const handleDeletePlan = async (id: string) => {
-    await api.ecosystem.deleteTransition(id);
-    setPlans((prev) => prev.filter((p) => p.id !== id));
-    showToast('Transition plan removed.', 'info');
+  const handleDeletePlan = async () => {
+    if (!deletePlanId) return;
+    setDeletingPlan(true);
+    try {
+      await api.ecosystem.deleteTransition(deletePlanId);
+      setPlans((prev) => prev.filter((p) => p.id !== deletePlanId));
+      setDeletePlanId(null);
+      showToast('Transition plan removed.', 'info');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Failed to delete transition plan.', 'error');
+    } finally {
+      setDeletingPlan(false);
+    }
   };
 
   const handleSearchYouTube = async (e: React.FormEvent) => {
@@ -163,7 +186,7 @@ export function LearningAndTransitionPage() {
               </div>
               <button
                 type="button"
-                onClick={() => handleDeletePlan(p.id)}
+                onClick={() => setDeletePlanId(p.id)}
                 aria-label="Delete transition plan"
                 className="text-slate-400 hover:text-rose-600"
               >
@@ -202,7 +225,9 @@ export function LearningAndTransitionPage() {
         </div>
 
         {loading ? (
-          <div className="h-32 bg-slate-200 rounded-xl animate-pulse" />
+          <LoadingSkeleton rows={3} />
+        ) : loadError ? (
+          <ErrorStateCard message={loadError} onRetry={loadAll} />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {resources.map((r) => (
@@ -210,9 +235,11 @@ export function LearningAndTransitionPage() {
                 key={r.id}
                 className="bg-white rounded-xl border border-slate-200 p-4 flex items-start justify-between gap-3"
               >
-                <div
+                <button
+                  type="button"
+                  aria-pressed={Boolean(r.completed)}
                   onClick={() => handleToggleResource(r.id, !r.completed)}
-                  className="flex items-start gap-3 cursor-pointer flex-1"
+                  className="flex items-start gap-3 text-left flex-1 rounded-md hover:bg-slate-50/70 p-1 -m-1"
                 >
                   {r.completed ? (
                     <CheckSquare className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -231,7 +258,7 @@ export function LearningAndTransitionPage() {
                       {r.skill} · {r.provider} · {r.type}
                     </p>
                   </div>
-                </div>
+                </button>
                 <a
                   href={r.url}
                   target="_blank"
@@ -285,6 +312,17 @@ export function LearningAndTransitionPage() {
           </div>
         )}
       </section>
+
+      <ConfirmModal
+        open={Boolean(deletePlanId)}
+        title="Delete transition plan?"
+        description="This removes the selected career transition plan and its milestones permanently."
+        confirmLabel="Delete Plan"
+        destructive
+        busy={deletingPlan}
+        onConfirm={handleDeletePlan}
+        onCancel={() => setDeletePlanId(null)}
+      />
     </div>
   );
 }

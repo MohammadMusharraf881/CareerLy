@@ -4,6 +4,8 @@ import { Map, Plus, CheckSquare, Square, Trash2, Calendar, Clock } from 'lucide-
 import { api, ApiError } from '../api/client';
 import { useToast } from '../context/ToastContext';
 import type { LearningRoadmap, SkillProficiency, TargetJob } from '../types';
+import { ConfirmModal } from '../components/ui/ConfirmModal';
+import { ErrorStateCard } from '../components/ui/StateBanner';
 
 const PROFICIENCY_OPTIONS: Array<{ value: SkillProficiency; label: string }> = [
   { value: 'not_started', label: 'Not Started' },
@@ -19,6 +21,9 @@ export function RoadmapsPage() {
   const [roadmaps, setRoadmaps] = useState<LearningRoadmap[]>([]);
   const [jobs, setJobs] = useState<TargetJob[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [pendingDeleteRoadmap, setPendingDeleteRoadmap] = useState<LearningRoadmap | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const [targetJobId, setTargetJobId] = useState('');
   const [customSkillsText, setCustomSkillsText] = useState(() => searchParams.get('skills') ?? '');
@@ -26,14 +31,24 @@ export function RoadmapsPage() {
   const [targetDate, setTargetDate] = useState('');
   const [creating, setCreating] = useState(false);
 
-  useEffect(() => {
+  const loadRoadmaps = () => {
+    setLoading(true);
+    setLoadError('');
     Promise.all([api.roadmaps.list(), api.jobs.list()])
       .then(([rRes, jRes]) => {
         setRoadmaps(rRes.roadmaps);
         setJobs(jRes.jobs);
       })
-      .catch((err) => showToast(err.message || 'Failed to load roadmaps.', 'error'))
+      .catch((err) => {
+        const msg = err instanceof ApiError ? err.message : 'Failed to load roadmaps.';
+        setLoadError(msg);
+        showToast(msg, 'error');
+      })
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadRoadmaps();
   }, []);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -84,13 +99,18 @@ export function RoadmapsPage() {
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const confirmDelete = async () => {
+    if (!pendingDeleteRoadmap) return;
+    setDeleting(true);
     try {
-      await api.roadmaps.remove(id);
-      setRoadmaps((prev) => prev.filter((r) => r.id !== id));
+      await api.roadmaps.remove(pendingDeleteRoadmap.id);
+      setRoadmaps((prev) => prev.filter((r) => r.id !== pendingDeleteRoadmap.id));
       showToast('Roadmap removed.', 'info');
+      setPendingDeleteRoadmap(null);
     } catch {
       showToast('Failed to delete roadmap.', 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -179,6 +199,8 @@ export function RoadmapsPage() {
 
       {loading ? (
         <div className="h-40 bg-slate-200 rounded-xl animate-pulse" />
+      ) : loadError ? (
+        <ErrorStateCard message={loadError} onRetry={loadRoadmaps} />
       ) : roadmaps.length === 0 ? (
         <div className="bg-white rounded-xl border border-slate-200 p-8 text-center">
           <Map className="h-10 w-10 text-slate-300 mx-auto mb-3" />
@@ -212,8 +234,8 @@ export function RoadmapsPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleDelete(rm.id)}
-                  aria-label="Delete roadmap"
+                  onClick={() => setPendingDeleteRoadmap(rm)}
+                  aria-label={`Delete roadmap ${rm.title}`}
                   className="self-start p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
                 >
                   <Trash2 className="h-4 w-4" />
@@ -280,10 +302,12 @@ export function RoadmapsPage() {
                     </h3>
                     <div className="space-y-2.5">
                       {week.tasks.map((task) => (
-                        <div
+                        <button
                           key={task.id}
+                          type="button"
+                          aria-pressed={task.completed}
                           onClick={() => handleToggleTask(rm.id, task.id, !task.completed)}
-                          className="flex items-start gap-3 p-2.5 rounded-lg hover:bg-slate-50 cursor-pointer"
+                          className="w-full text-left flex items-start gap-3 p-2.5 rounded-lg hover:bg-slate-50 transition-colors"
                         >
                           {task.completed ? (
                             <CheckSquare className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -303,7 +327,7 @@ export function RoadmapsPage() {
                               {task.resourceTip}
                             </p>
                           </div>
-                        </div>
+                        </button>
                       ))}
                     </div>
                   </div>
@@ -313,6 +337,16 @@ export function RoadmapsPage() {
           ))}
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(pendingDeleteRoadmap)}
+        title="Delete Learning Roadmap?"
+        description={`Delete "${pendingDeleteRoadmap?.title || ''}"? Progress tracked for its tasks will be removed from this roadmap.`}
+        confirmLabel="Delete Roadmap"
+        busy={deleting}
+        onConfirm={confirmDelete}
+        onCancel={() => setPendingDeleteRoadmap(null)}
+      />
     </div>
   );
 }

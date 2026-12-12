@@ -14,6 +14,8 @@ import {
 import { api, ApiError } from '../api/client';
 import { useToast } from '../context/ToastContext';
 import type { JobStatus, TargetJob } from '../types';
+import { ConfirmModal } from '../components/ui/ConfirmModal';
+import { ErrorStateCard } from '../components/ui/StateBanner';
 
 const STATUS_OPTIONS: Array<{ value: JobStatus; label: string }> = [
   { value: 'saved', label: 'Saved' },
@@ -31,7 +33,10 @@ export function JobsPage() {
   const { showToast } = useToast();
   const [jobs, setJobs] = useState<TargetJob[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [showForm, setShowForm] = useState(false);
+  const [pendingDeleteJob, setPendingDeleteJob] = useState<TargetJob | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const [title, setTitle] = useState('');
   const [company, setCompany] = useState('');
@@ -41,10 +46,15 @@ export function JobsPage() {
 
   const loadJobs = () => {
     setLoading(true);
+    setLoadError('');
     api.jobs
       .list()
       .then((res) => setJobs(res.jobs))
-      .catch((err) => showToast(err.message || 'Failed to load target jobs.', 'error'))
+      .catch((err) => {
+        const msg = err instanceof ApiError ? err.message : 'Failed to load target jobs.';
+        setLoadError(msg);
+        showToast(msg, 'error');
+      })
       .finally(() => setLoading(false));
   };
 
@@ -85,13 +95,18 @@ export function JobsPage() {
     }
   };
 
-  const handleDelete = async (jobId: string) => {
+  const confirmDelete = async () => {
+    if (!pendingDeleteJob) return;
+    setDeleting(true);
     try {
-      await api.jobs.remove(jobId);
-      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      await api.jobs.remove(pendingDeleteJob.id);
+      setJobs((prev) => prev.filter((j) => j.id !== pendingDeleteJob.id));
       showToast('Target job removed.', 'info');
+      setPendingDeleteJob(null);
     } catch {
       showToast('Failed to delete target job.', 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -190,6 +205,8 @@ export function JobsPage() {
 
       {loading ? (
         <div className="h-40 bg-slate-200 rounded-xl animate-pulse" />
+      ) : loadError ? (
+        <ErrorStateCard message={loadError} onRetry={loadJobs} />
       ) : jobs.length === 0 ? (
         <div className="bg-white rounded-xl border border-slate-200 p-8 text-center">
           <Briefcase className="h-10 w-10 text-slate-300 mx-auto mb-3" />
@@ -243,8 +260,8 @@ export function JobsPage() {
                   </select>
                   <button
                     type="button"
-                    onClick={() => handleDelete(job.id)}
-                    aria-label="Delete job"
+                    onClick={() => setPendingDeleteJob(job)}
+                    aria-label={`Delete ${job.title}`}
                     className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -349,6 +366,16 @@ export function JobsPage() {
           ))}
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(pendingDeleteJob)}
+        title="Remove Target Job?"
+        description={`Remove "${pendingDeleteJob?.title || ''}" from your saved jobs & tracker? Any linked learning roadmaps will remain intact.`}
+        confirmLabel="Remove Job"
+        busy={deleting}
+        onConfirm={confirmDelete}
+        onCancel={() => setPendingDeleteJob(null)}
+      />
     </div>
   );
 }

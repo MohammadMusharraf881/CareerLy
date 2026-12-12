@@ -13,6 +13,8 @@ import {
 import { api, ApiError } from '../api/client';
 import { useToast } from '../context/ToastContext';
 import { CareerProfileEditor } from '../components/CareerProfileEditor';
+import { ConfirmModal } from '../components/ui/ConfirmModal';
+import { ErrorStateCard, LoadingSkeleton } from '../components/ui/StateBanner';
 import type { CareerProfileData, ResumeMetadata } from '../types';
 
 type WorkflowState =
@@ -53,11 +55,15 @@ export function ResumePage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [showReviewEditor, setShowReviewEditor] = useState(false);
+  const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
+  const [removingResume, setRemovingResume] = useState(false);
 
   const loadResumeState = async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const res = await api.resume.get();
       setActiveResume(res.resume);
@@ -75,7 +81,9 @@ export function ResumePage() {
         setShowReviewEditor(true);
       }
     } catch (err) {
-      showToast(err instanceof ApiError ? err.message : 'Failed to load resume status.', 'error');
+      const msg = err instanceof ApiError ? err.message : 'Failed to load resume status.';
+      setLoadError(msg);
+      showToast(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -134,6 +142,7 @@ export function ResumePage() {
   };
 
   const handleRemoveResume = async () => {
+    setRemovingResume(true);
     try {
       await api.resume.remove();
       setActiveResume(null);
@@ -142,9 +151,12 @@ export function ResumePage() {
       setSelectedFile(null);
       setShowReviewEditor(false);
       setWorkflowState('no_resume');
+      setConfirmRemoveOpen(false);
       showToast('Resume removed. Your saved career profile remains intact.', 'info');
     } catch (err) {
       showToast(err instanceof ApiError ? err.message : 'Failed to remove resume.', 'error');
+    } finally {
+      setRemovingResume(false);
     }
   };
 
@@ -167,12 +179,11 @@ export function ResumePage() {
   };
 
   if (loading) {
-    return (
-      <div className="space-y-4 animate-pulse">
-        <div className="h-8 bg-slate-200 rounded w-56" />
-        <div className="h-48 bg-slate-200 rounded-xl" />
-      </div>
-    );
+    return <LoadingSkeleton rows={3} />;
+  }
+
+  if (loadError) {
+    return <ErrorStateCard message={loadError} onRetry={loadResumeState} />;
   }
 
   const badge = STATE_LABELS[workflowState];
@@ -257,7 +268,7 @@ export function ResumePage() {
             )}
             <button
               type="button"
-              onClick={handleRemoveResume}
+              onClick={() => setConfirmRemoveOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -373,6 +384,17 @@ export function ResumePage() {
           </span>
         </div>
       )}
+
+      <ConfirmModal
+        open={confirmRemoveOpen}
+        title="Remove active resume?"
+        description="This removes the uploaded resume file from storage. Your saved Career Profile remains intact, and you can upload a newer resume anytime."
+        confirmLabel="Remove Resume"
+        destructive
+        busy={removingResume}
+        onConfirm={handleRemoveResume}
+        onCancel={() => setConfirmRemoveOpen(false)}
+      />
     </div>
   );
 }

@@ -93,6 +93,8 @@ dashboardRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
         resumeIntelligence: snapshot.resumeIntelligence,
         assessmentSignals: snapshot.assessmentSignals,
         interviewSignals: snapshot.interviewSignals,
+        learningSignals: snapshot.learningSignals,
+        targetJobsSummary: snapshot.targetJobsSummary,
         outcomeSignals: snapshot.outcomeSignals,
         recommendedNextActions: snapshot.recommendedNextActions,
         roleReadiness: snapshot.roleReadiness,

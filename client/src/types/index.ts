@@ -191,6 +191,8 @@ export interface DashboardData {
     resumeIntelligence: CareerSnapshot['resumeIntelligence'];
     assessmentSignals: CareerSnapshot['assessmentSignals'];
     interviewSignals: CareerSnapshot['interviewSignals'];
+    learningSignals?: CareerSnapshot['learningSignals'];
+    targetJobsSummary?: CareerSnapshot['targetJobsSummary'];
     outcomeSignals: CareerSnapshot['outcomeSignals'];
     recommendedNextActions: SnapshotRecommendation[];
     roleReadiness: CareerSnapshot['roleReadiness'];
@@ -558,6 +560,12 @@ export interface CompanyIntel {
   sourceName: string;
   sourceDate: string;
   openOpportunitiesCount: number;
+  origin?: 'indian' | 'global_in_india' | 'discovered';
+  category?: 'it_services' | 'product_startup' | 'global_tech_india' | 'consulting_finance' | 'other';
+  headquarters?: string;
+  indianLocations?: string[];
+  isCurated?: boolean;
+  isActivelyHiring?: boolean;
 }
 
 export interface JobPreferences {

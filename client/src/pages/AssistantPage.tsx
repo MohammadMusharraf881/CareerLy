@@ -3,6 +3,8 @@ import { Bot, Send, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { useToast } from '../context/ToastContext';
 import type { AssistantMessage } from '../types';
+import { ConfirmModal } from '../components/ui/ConfirmModal';
+import { ErrorStateCard } from '../components/ui/StateBanner';
 
 const QUICK_PROMPTS = [
   'What should I prepare today?',
@@ -18,14 +20,27 @@ export function AssistantPage() {
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [sending, setSending] = useState(false);
+  const [clearModalOpen, setClearModalOpen] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
-  useEffect(() => {
+  const loadMessages = () => {
+    setLoading(true);
+    setLoadError('');
     api.prep
       .assistantMessages()
       .then((res) => setMessages(res.messages))
-      .catch((err) => showToast(err.message || 'Failed to load assistant.', 'error'))
+      .catch((err) => {
+        const msg = err instanceof ApiError ? err.message : 'Failed to load assistant.';
+        setLoadError(msg);
+        showToast(msg, 'error');
+      })
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadMessages();
   }, []);
 
   const sendPrompt = async (text: string) => {
@@ -43,9 +58,17 @@ export function AssistantPage() {
   };
 
   const handleClear = async () => {
-    await api.prep.clearAssistant();
-    setMessages([]);
-    showToast('Conversation cleared.', 'info');
+    setClearing(true);
+    try {
+      await api.prep.clearAssistant();
+      setMessages([]);
+      setClearModalOpen(false);
+      showToast('Conversation cleared.', 'info');
+    } catch {
+      showToast('Failed to clear conversation.', 'error');
+    } finally {
+      setClearing(false);
+    }
   };
 
   return (
@@ -53,16 +76,16 @@ export function AssistantPage() {
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Career Preparation Assistant
+            Career Preparation Companion
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Ask questions grounded in your actual career profile, target jobs, skill gaps, roadmaps, and practice history.
+            Ask questions grounded in your Career Snapshot, target jobs, skill evidence, roadmaps, and practice history.
           </p>
         </div>
         {messages.length > 0 && (
           <button
             type="button"
-            onClick={handleClear}
+            onClick={() => setClearModalOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -91,6 +114,8 @@ export function AssistantPage() {
         <div className="flex-1 p-5 space-y-4 overflow-y-auto max-h-[520px]">
           {loading ? (
             <p className="text-sm text-slate-500">Loading conversation...</p>
+          ) : loadError ? (
+            <ErrorStateCard message={loadError} onRetry={loadMessages} />
           ) : messages.length === 0 ? (
             <div className="text-center py-12">
               <Bot className="h-10 w-10 text-indigo-500 mx-auto mb-3" />
@@ -145,6 +170,16 @@ export function AssistantPage() {
           </button>
         </form>
       </div>
+
+      <ConfirmModal
+        open={clearModalOpen}
+        title="Clear Conversation History?"
+        description="This permanently clears your Career Companion chat history. Your profile, assessments, and roadmaps remain unaffected."
+        confirmLabel="Clear Chat"
+        busy={clearing}
+        onConfirm={handleClear}
+        onCancel={() => setClearModalOpen(false)}
+      />
     </div>
   );
 }

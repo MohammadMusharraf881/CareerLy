@@ -15,8 +15,12 @@ export function validateResumeFile(originalFilename: string, buffer: Buffer): Fi
   if (!originalFilename || !originalFilename.trim()) {
     return { valid: false, error: 'No filename provided.' };
   }
+  if (originalFilename.includes('\0')) {
+    return { valid: false, error: 'Invalid filename characters detected.' };
+  }
 
-  const ext = path.extname(originalFilename).toLowerCase();
+  const safeName = path.basename(originalFilename.trim());
+  const ext = path.extname(safeName).toLowerCase();
 
   if (ext === '.doc') {
     return {

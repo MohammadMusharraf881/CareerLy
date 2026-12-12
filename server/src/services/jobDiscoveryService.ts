@@ -9,6 +9,13 @@ import type {
   WorkArrangement,
 } from '../types/index.js';
 import { extractJobRequirements } from './jobService.js';
+import { getConfig } from '../config/env.js';
+import {
+  getAlternativeLocationSuggestions,
+  inferIndianLocationParts,
+  matchesIndianLocationFilter,
+  normalizeLocationQuery,
+} from './indiaLocations.js';
 
 const SUSPICIOUS_PATTERNS: Array<{ flag: string; regex: RegExp }> = [
   {
@@ -73,39 +80,6 @@ function inferEducation(text: string): string {
     matches.push('Any Graduate');
   }
   return matches.join(' or ') || 'Not specified';
-}
-
-function inferIndianLocationParts(location: string): { city: string; state: string; country: string } {
-  const lower = location.toLowerCase();
-  const cityStateMap: Array<[string, string, string]> = [
-    ['bengaluru', 'Bengaluru', 'Karnataka'],
-    ['bangalore', 'Bengaluru', 'Karnataka'],
-    ['mumbai', 'Mumbai', 'Maharashtra'],
-    ['pune', 'Pune', 'Maharashtra'],
-    ['hyderabad', 'Hyderabad', 'Telangana'],
-    ['chennai', 'Chennai', 'Tamil Nadu'],
-    ['delhi', 'New Delhi', 'Delhi'],
-    ['noida', 'Noida', 'Uttar Pradesh'],
-    ['gurugram', 'Gurugram', 'Haryana'],
-    ['gurgaon', 'Gurugram', 'Haryana'],
-    ['kolkata', 'Kolkata', 'West Bengal'],
-    ['ahmedabad', 'Ahmedabad', 'Gujarat'],
-    ['jaipur', 'Jaipur', 'Rajasthan'],
-    ['kochi', 'Kochi', 'Kerala'],
-  ];
-
-  for (const [needle, city, state] of cityStateMap) {
-    if (lower.includes(needle)) {
-      return { city, state, country: 'India' };
-    }
-  }
-  if (lower.includes('india')) {
-    return { city: '', state: '', country: 'India' };
-  }
-  if (lower.includes('remote') || lower.includes('worldwide') || lower.includes('anywhere')) {
-    return { city: 'Remote', state: '', country: 'Global / Remote' };
-  }
-  return { city: location.split(',')[0]?.trim() || '', state: '', country: 'International' };
 }
 
 export interface NormalizedJobInput {
@@ -317,18 +291,183 @@ export function getDiscoveredJobById(id: string): DiscoveredJob | null {
   return row ? mapDiscoveredJobRow(row) : null;
 }
 
-export async function syncPublicJobFeeds(query?: string): Promise<{
+export async function syncPublicJobFeeds(
+  query?: string,
+  location?: string
+): Promise<{
   syncedCount: number;
+  indiaCount: number;
+  duplicatesRemoved: number;
   sourcesChecked: string[];
+  skippedOptional: string[];
   errors: string[];
 }> {
+  const cfg = getConfig();
   const sourcesChecked: string[] = [];
+  const skippedOptional: string[] = [];
   const errors: string[] = [];
   let syncedCount = 0;
+  let indiaCount = 0;
+  let duplicatesRemoved = 0;
+  const seenKeys = new Set<string>();
 
-  // 1. Remotive Public API (permitted public JSON endpoint)
+  const trackAndUpsert = (input: NormalizedJobInput) => {
+    const dedupeKey = `${input.title.trim().toLowerCase()}|${input.company.trim().toLowerCase()}`;
+    if (seenKeys.has(dedupeKey)) {
+      duplicatesRemoved += 1;
+      return;
+    }
+    seenKeys.add(dedupeKey);
+    const saved = normalizeAndUpsertJob(input);
+    syncedCount += 1;
+    if (saved.country === 'India') {
+      indiaCount += 1;
+    }
+  };
+
+  const normalizedLoc = location ? normalizeLocationQuery(location) : '';
+  const whereQuery =
+    normalizedLoc && normalizedLoc !== 'India' && !normalizedLoc.startsWith('Remote')
+      ? normalizedLoc
+      : 'India';
+
+  // 1. Adzuna India API (Optional — ADZUNA_APP_ID + ADZUNA_APP_KEY)
+  if (cfg.adzunaAppId && cfg.adzunaAppKey) {
+    try {
+      const params = new URLSearchParams({
+        app_id: cfg.adzunaAppId,
+        app_key: cfg.adzunaAppKey,
+        results_per_page: '20',
+        what: query?.trim() || 'software engineer',
+        where: whereQuery,
+      });
+      const url = `https://api.adzuna.com/v1/api/jobs/in/search/1?${params.toString()}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      sourcesChecked.push('Adzuna India API');
+      if (res.ok) {
+        const data = (await res.json()) as {
+          results?: Array<{
+            id?: string | number;
+            title?: string;
+            company?: { display_name?: string };
+            category?: { label?: string };
+            location?: { display_name?: string };
+            description?: string;
+            redirect_url?: string;
+            created?: string;
+            salary_min?: number;
+            salary_max?: number;
+          }>;
+        };
+        for (const item of data.results ?? []) {
+          if (!item.title || !item.redirect_url) continue;
+          const locText = item.location?.display_name
+            ? `${item.location.display_name}, India`
+            : `${whereQuery}, India`;
+          trackAndUpsert({
+            externalId: String(item.id ?? `${item.title}-${item.company?.display_name ?? ''}`),
+            sourceName: 'Adzuna India API',
+            sourceType: 'public_api',
+            sourceUrl: 'https://www.adzuna.in',
+            applyUrl: item.redirect_url,
+            title: item.title,
+            company: item.company?.display_name || 'Employer on Adzuna India',
+            industry: item.category?.label || 'Technology',
+            location: locText,
+            salaryMinLpa:
+              typeof item.salary_min === 'number' && item.salary_min > 0
+                ? Number((item.salary_min / 100000).toFixed(2))
+                : null,
+            salaryMaxLpa:
+              typeof item.salary_max === 'number' && item.salary_max > 0
+                ? Number((item.salary_max / 100000).toFixed(2))
+                : null,
+            salaryDisplay:
+              typeof item.salary_min === 'number' && typeof item.salary_max === 'number' && item.salary_max > 0
+                ? `₹${(item.salary_min / 100000).toFixed(1)}–${(item.salary_max / 100000).toFixed(1)} LPA`
+                : '',
+            description: item.description || item.title,
+            publishedAt: item.created || null,
+            freshnessStatus: 'active',
+            verificationStatus: 'source_confirmed',
+          });
+        }
+      } else {
+        errors.push(`Adzuna India API returned HTTP ${res.status}`);
+      }
+    } catch (err) {
+      errors.push(`Adzuna India API unavailable: ${err instanceof Error ? err.message : 'network error'}`);
+    }
+  } else {
+    skippedOptional.push('Adzuna India API (set ADZUNA_APP_ID and ADZUNA_APP_KEY in .env)');
+  }
+
+  // 2. Jooble India API (Optional — JOOBLE_API_KEY)
+  if (cfg.joobleApiKey) {
+    try {
+      const url = `https://in.jooble.org/api/${encodeURIComponent(cfg.joobleApiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          keywords: query?.trim() || 'software developer',
+          location: whereQuery,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      sourcesChecked.push('Jooble India API');
+      if (res.ok) {
+        const data = (await res.json()) as {
+          jobs?: Array<{
+            id?: string | number;
+            title?: string;
+            location?: string;
+            snippet?: string;
+            salary?: string;
+            source?: string;
+            link?: string;
+            company?: string;
+            updated?: string;
+          }>;
+        };
+        for (const item of (data.jobs ?? []).slice(0, 20)) {
+          if (!item.title || !item.link) continue;
+          const locText = item.location
+            ? /india/i.test(item.location)
+              ? item.location
+              : `${item.location}, India`
+            : `${whereQuery}, India`;
+          trackAndUpsert({
+            externalId: String(item.id ?? item.link),
+            sourceName: 'Jooble India API',
+            sourceType: 'public_api',
+            sourceUrl: 'https://in.jooble.org',
+            applyUrl: item.link,
+            title: item.title,
+            company: item.company || item.source || 'Employer via Jooble India',
+            industry: 'Technology',
+            location: locText,
+            salaryDisplay: item.salary || '',
+            description: item.snippet || item.title,
+            publishedAt: item.updated || null,
+            freshnessStatus: 'active',
+            verificationStatus: 'source_confirmed',
+          });
+        }
+      } else {
+        errors.push(`Jooble India API returned HTTP ${res.status}`);
+      }
+    } catch (err) {
+      errors.push(`Jooble India API unavailable: ${err instanceof Error ? err.message : 'network error'}`);
+    }
+  } else {
+    skippedOptional.push('Jooble India API (set JOOBLE_API_KEY in .env)');
+  }
+
+  // 3. Remotive Public API (permitted public JSON endpoint — remote/global roles)
   try {
-    const url = `https://remotive.com/api/remote-jobs?limit=20${query ? `&search=${encodeURIComponent(query)}` : ''}`;
+    const searchTerm = query?.trim() || '';
+    const url = `https://remotive.com/api/remote-jobs?limit=20${searchTerm ? `&search=${encodeURIComponent(searchTerm)}` : ''}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(7000) });
     sourcesChecked.push('Remotive Public API');
     if (res.ok) {
@@ -347,7 +486,7 @@ export async function syncPublicJobFeeds(query?: string): Promise<{
         }>;
       };
       for (const item of data.jobs ?? []) {
-        normalizeAndUpsertJob({
+        trackAndUpsert({
           externalId: String(item.id),
           sourceName: 'Remotive Public API',
           sourceType: 'public_api',
@@ -365,14 +504,13 @@ export async function syncPublicJobFeeds(query?: string): Promise<{
           freshnessStatus: 'active',
           verificationStatus: 'source_confirmed',
         });
-        syncedCount++;
       }
     }
   } catch (err) {
     errors.push(`Remotive API unavailable: ${err instanceof Error ? err.message : 'network error'}`);
   }
 
-  // 2. Arbeitnow Public Job Board API (permitted public JSON endpoint)
+  // 4. Arbeitnow Public Job Board API (permitted public JSON endpoint — primarily Europe/international)
   try {
     const res = await fetch('https://www.arbeitnow.com/api/job-board-api', {
       signal: AbortSignal.timeout(7000),
@@ -392,7 +530,7 @@ export async function syncPublicJobFeeds(query?: string): Promise<{
         }>;
       };
       for (const item of (data.data ?? []).slice(0, 20)) {
-        normalizeAndUpsertJob({
+        trackAndUpsert({
           externalId: item.slug,
           sourceName: 'Arbeitnow Public API',
           sourceType: 'public_api',
@@ -408,14 +546,13 @@ export async function syncPublicJobFeeds(query?: string): Promise<{
           freshnessStatus: 'active',
           verificationStatus: 'source_confirmed',
         });
-        syncedCount++;
       }
     }
   } catch (err) {
     errors.push(`Arbeitnow API unavailable: ${err instanceof Error ? err.message : 'network error'}`);
   }
 
-  return { syncedCount, sourcesChecked, errors };
+  return { syncedCount, indiaCount, duplicatesRemoved, sourcesChecked, skippedOptional, errors };
 }
 
 export interface JobSearchFilters {
@@ -440,6 +577,9 @@ export function searchDiscoveredJobs(filters: JobSearchFilters = {}): {
   total: number;
   page: number;
   limit: number;
+  normalizedLocation: string;
+  alternatives: string[];
+  emptyMessage: string;
 } {
   const db = getDb();
   const rows = db.prepare('SELECT * FROM discovered_jobs ORDER BY published_at DESC, created_at DESC').all() as Array<
@@ -447,6 +587,7 @@ export function searchDiscoveredJobs(filters: JobSearchFilters = {}): {
   >;
 
   let jobs = rows.map(mapDiscoveredJobRow);
+  const normalizedLocation = filters.location?.trim() ? normalizeLocationQuery(filters.location) : '';
 
   if (!filters.includeExpired) {
     jobs = jobs.filter((j) => j.freshnessStatus !== 'expired');
@@ -485,14 +626,7 @@ export function searchDiscoveredJobs(filters: JobSearchFilters = {}): {
   }
 
   if (filters.location?.trim()) {
-    const loc = filters.location.trim().toLowerCase();
-    jobs = jobs.filter(
-      (j) =>
-        j.location.toLowerCase().includes(loc) ||
-        j.city.toLowerCase().includes(loc) ||
-        j.state.toLowerCase().includes(loc) ||
-        j.country.toLowerCase().includes(loc)
-    );
+    jobs = jobs.filter((j) => matchesIndianLocationFilter(j, filters.location!));
   }
 
   if (filters.experienceLevel) {
@@ -527,8 +661,15 @@ export function searchDiscoveredJobs(filters: JobSearchFilters = {}): {
   const limit = Math.min(50, Math.max(1, filters.limit ?? 20));
   const total = jobs.length;
   const paged = jobs.slice((page - 1) * limit, page * limit);
+  const alternatives = total === 0 ? getAlternativeLocationSuggestions(filters.location || '') : [];
+  const emptyMessage =
+    total === 0
+      ? normalizedLocation
+        ? `No verified openings matched "${normalizedLocation}". Careerly does not substitute unrelated international jobs for Indian city searches. Try ${alternatives.slice(0, 3).join(', ')}, configure ADZUNA/JOOBLE India API keys, or import an official careers link.`
+        : 'No verified job openings match the selected filters yet.'
+      : '';
 
-  return { jobs: paged, total, page, limit };
+  return { jobs: paged, total, page, limit, normalizedLocation, alternatives, emptyMessage };
 }
 
 export function reportSuspiciousJob(jobId: string, reason: string): DiscoveredJob | null {

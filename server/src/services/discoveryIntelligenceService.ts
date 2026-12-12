@@ -13,6 +13,8 @@ import { getDiscoveredJobById, searchDiscoveredJobs } from './jobDiscoveryServic
 import { attachMatchAndSavedState, getJobPreferences } from './jobMatchingService.js';
 import { getTargetJob } from './jobService.js';
 import { invalidateCareerSnapshot } from './snapshotInvalidation.js';
+import { INDIA_COMPANIES_DIRECTORY, type CompanyCategory } from '../data/indiaCompaniesDirectory.js';
+import { normalizeCompanyKey, normalizeLocationQuery } from './indiaLocations.js';
 
 export function logJobActivity(
   userId: string,
@@ -305,7 +307,24 @@ export function markAlertNotificationRead(userId: string, notifId: string): void
 // Company Intelligence
 // ==========================================
 
-export function listCompanies(): CompanyIntel[] {
+export interface CompanyDirectoryFilters {
+  origin?: 'indian' | 'global_in_india';
+  category?: CompanyCategory;
+  location?: string;
+  search?: string;
+  hiringOnly?: boolean;
+}
+
+export interface EnrichedCompanyIntel extends CompanyIntel {
+  origin: 'indian' | 'global_in_india' | 'discovered';
+  category: CompanyCategory | 'other';
+  headquarters: string;
+  indianLocations: string[];
+  isCurated: boolean;
+  isActivelyHiring: boolean;
+}
+
+export function listCompanies(filters: CompanyDirectoryFilters = {}): EnrichedCompanyIntel[] {
   const db = getDb();
   const rows = db
     .prepare(
@@ -317,18 +336,110 @@ export function listCompanies(): CompanyIntel[] {
     )
     .all() as Array<Record<string, unknown>>;
 
-  return rows.map((r) => ({
-    id: String(r.id),
-    name: String(r.name),
-    industry: String(r.industry || 'Technology'),
-    website: String(r.website || ''),
-    careersUrl: String(r.careers_url || ''),
-    location: String(r.location || ''),
-    overview: String(r.overview || ''),
-    sourceName: String(r.source_name),
-    sourceDate: String(r.source_date),
-    openOpportunitiesCount: Number(r.open_count || 0),
-  }));
+  const jobCountsByKey = new Map<string, number>();
+  const dbCountRows = db
+    .prepare(
+      `SELECT company, COUNT(*) as cnt FROM discovered_jobs
+       WHERE freshness_status != 'expired'
+       GROUP BY lower(company)`
+    )
+    .all() as Array<{ company: string; cnt: number }>;
+
+  for (const r of dbCountRows) {
+    const key = normalizeCompanyKey(r.company);
+    jobCountsByKey.set(key, (jobCountsByKey.get(key) ?? 0) + Number(r.cnt));
+  }
+
+  const mergedByKey = new Map<string, EnrichedCompanyIntel>();
+
+  // 1. Seed curated recognizable Indian & global-in-India employers (directory presence != active hiring)
+  for (const curated of INDIA_COMPANIES_DIRECTORY) {
+    const key = normalizeCompanyKey(curated.name);
+    const verifiedOpenCount = jobCountsByKey.get(key) ?? 0;
+    mergedByKey.set(key, {
+      id: `curated-${key}`,
+      name: curated.name,
+      industry: curated.industry,
+      website: curated.website,
+      careersUrl: curated.careersUrl,
+      location: curated.indianLocations.slice(0, 4).join(', '),
+      overview: curated.overview,
+      sourceName: 'Official Company Careers Directory',
+      sourceDate: new Date().toISOString().slice(0, 10),
+      openOpportunitiesCount: verifiedOpenCount,
+      origin: curated.origin,
+      category: curated.category,
+      headquarters: curated.headquarters,
+      indianLocations: curated.indianLocations,
+      isCurated: true,
+      isActivelyHiring: verifiedOpenCount > 0,
+    });
+  }
+
+  // 2. Include additional discovered companies without duplicating curated entries
+  for (const r of rows) {
+    const name = String(r.name);
+    const key = normalizeCompanyKey(name);
+    if (!key || mergedByKey.has(key)) continue;
+    const openCount = Number(r.open_count || 0);
+    mergedByKey.set(key, {
+      id: String(r.id),
+      name,
+      industry: String(r.industry || 'Technology'),
+      website: String(r.website || ''),
+      careersUrl: String(r.careers_url || ''),
+      location: String(r.location || ''),
+      overview: String(r.overview || ''),
+      sourceName: String(r.source_name),
+      sourceDate: String(r.source_date),
+      openOpportunitiesCount: openCount,
+      origin: 'discovered',
+      category: 'other',
+      headquarters: '',
+      indianLocations: [],
+      isCurated: false,
+      isActivelyHiring: openCount > 0,
+    });
+  }
+
+  let list = Array.from(mergedByKey.values());
+
+  if (filters.origin) {
+    list = list.filter((c) => c.origin === filters.origin);
+  }
+  if (filters.category) {
+    list = list.filter((c) => c.category === filters.category);
+  }
+  if (filters.hiringOnly) {
+    list = list.filter((c) => c.isActivelyHiring);
+  }
+  if (filters.location?.trim()) {
+    const locNorm = normalizeLocationQuery(filters.location).toLowerCase();
+    list = list.filter(
+      (c) =>
+        c.indianLocations.some((l) => l.toLowerCase().includes(locNorm)) ||
+        c.location.toLowerCase().includes(locNorm)
+    );
+  }
+  if (filters.search?.trim()) {
+    const q = filters.search.trim().toLowerCase();
+    list = list.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.industry.toLowerCase().includes(q) ||
+        c.overview.toLowerCase().includes(q)
+    );
+  }
+
+  list.sort((a, b) => {
+    if (b.openOpportunitiesCount !== a.openOpportunitiesCount) {
+      return b.openOpportunitiesCount - a.openOpportunitiesCount;
+    }
+    if (a.isCurated !== b.isCurated) return a.isCurated ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  return list;
 }
 
 // ==========================================

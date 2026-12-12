@@ -1,6 +1,8 @@
 node_modules
 dist
-data
+/data
+/server/data
+backups
 uploads
 *.db
 *.db-shm

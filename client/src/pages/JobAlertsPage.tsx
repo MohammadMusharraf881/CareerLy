@@ -4,12 +4,17 @@ import { BellRing, Plus, Trash2, Pause, Play } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { useToast } from '../context/ToastContext';
 import type { JobAlert, JobAlertNotification } from '../types';
+import { ConfirmModal } from '../components/ui/ConfirmModal';
+import { ErrorStateCard } from '../components/ui/StateBanner';
 
 export function JobAlertsPage() {
   const { showToast } = useToast();
   const [alerts, setAlerts] = useState<JobAlert[]>([]);
   const [notifications, setNotifications] = useState<JobAlertNotification[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [pendingDeleteAlert, setPendingDeleteAlert] = useState<JobAlert | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const [name, setName] = useState('');
   const [query, setQuery] = useState('');
@@ -20,13 +25,18 @@ export function JobAlertsPage() {
 
   const loadAlerts = () => {
     setLoading(true);
+    setLoadError('');
     api.discovery
       .alerts()
       .then((res) => {
         setAlerts(res.alerts);
         setNotifications(res.notifications);
       })
-      .catch(() => showToast('Failed to load job alerts.', 'error'))
+      .catch((err) => {
+        const msg = err instanceof ApiError ? err.message : 'Failed to load job alerts.';
+        setLoadError(msg);
+        showToast(msg, 'error');
+      })
       .finally(() => setLoading(false));
   };
 
@@ -70,13 +80,18 @@ export function JobAlertsPage() {
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const confirmDelete = async () => {
+    if (!pendingDeleteAlert) return;
+    setDeleting(true);
     try {
-      await api.discovery.deleteAlert(id);
-      setAlerts((prev) => prev.filter((a) => a.id !== id));
+      await api.discovery.deleteAlert(pendingDeleteAlert.id);
+      setAlerts((prev) => prev.filter((a) => a.id !== pendingDeleteAlert.id));
       showToast('Alert deleted.', 'info');
+      setPendingDeleteAlert(null);
     } catch {
       showToast('Failed to delete alert.', 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -151,6 +166,8 @@ export function JobAlertsPage() {
 
       {loading ? (
         <div className="h-32 bg-slate-200 rounded-xl animate-pulse" />
+      ) : loadError ? (
+        <ErrorStateCard message={loadError} onRetry={loadAlerts} />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
@@ -178,8 +195,8 @@ export function JobAlertsPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDelete(a.id)}
-                        aria-label="Delete alert"
+                        onClick={() => setPendingDeleteAlert(a)}
+                        aria-label={`Delete alert ${a.name}`}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -216,6 +233,16 @@ export function JobAlertsPage() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(pendingDeleteAlert)}
+        title="Delete Job Alert?"
+        description={`Delete "${pendingDeleteAlert?.name || ''}"? You will stop receiving new matching job alerts for this rule.`}
+        confirmLabel="Delete Alert"
+        busy={deleting}
+        onConfirm={confirmDelete}
+        onCancel={() => setPendingDeleteAlert(null)}
+      />
     </div>
   );
 }

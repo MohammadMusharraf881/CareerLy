@@ -3,6 +3,7 @@ import { BarChart3, Filter, AlertCircle, TrendingUp, FileText } from 'lucide-rea
 import { api, ApiError } from '../api/client';
 import { useToast } from '../context/ToastContext';
 import type { TargetJob } from '../types';
+import { ErrorStateCard, LoadingSkeleton } from '../components/ui/StateBanner';
 
 export function CareerAnalyticsPage() {
   const { showToast } = useToast();
@@ -12,6 +13,7 @@ export function CareerAnalyticsPage() {
   const [data, setData] = useState<any>(null);
   const [jobs, setJobs] = useState<TargetJob[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   // Outcome recorder state
   const [outcomeJobId, setOutcomeJobId] = useState('');
@@ -25,6 +27,7 @@ export function CareerAnalyticsPage() {
 
   const loadAnalytics = () => {
     setLoading(true);
+    setError('');
     Promise.all([
       api.intelligence.analytics(period, startDate || undefined, endDate || undefined),
       api.jobs.list(),
@@ -34,7 +37,11 @@ export function CareerAnalyticsPage() {
         setJobs(jRes.jobs);
         if (!outcomeJobId && jRes.jobs.length > 0) setOutcomeJobId(jRes.jobs[0].id);
       })
-      .catch((err) => showToast(err.message || 'Failed to load career analytics.', 'error'))
+      .catch((err) => {
+        const msg = err instanceof ApiError ? err.message : 'Failed to load career analytics.';
+        setError(msg);
+        showToast(msg, 'error');
+      })
       .finally(() => setLoading(false));
   };
 
@@ -119,8 +126,13 @@ export function CareerAnalyticsPage() {
         </div>
       </div>
 
-      {loading || !data ? (
-        <div className="h-48 bg-slate-200 rounded-xl animate-pulse" />
+      {loading ? (
+        <LoadingSkeleton rows={3} />
+      ) : error || !data ? (
+        <ErrorStateCard
+          message={error || 'Unable to load career analytics.'}
+          onRetry={loadAnalytics}
+        />
       ) : (
         <>
           {/* Overview Cards */}

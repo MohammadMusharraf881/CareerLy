@@ -72,6 +72,15 @@ export function getActiveResume(userId: string): ResumeMetadata | null {
   return row ? mapResumeRow(row) : null;
 }
 
+function resolveContainedPath(baseDir: string, entryName: string): string {
+  const root = path.resolve(baseDir);
+  const resolved = path.resolve(root, path.basename(entryName));
+  if (!resolved.startsWith(`${root}${path.sep}`)) {
+    throw new ResumeServiceError('Invalid storage path.', 400, 'upload_failed');
+  }
+  return resolved;
+}
+
 export async function uploadAndProcessResume(
   userId: string,
   originalFilename: string,
@@ -86,12 +95,16 @@ export async function uploadAndProcessResume(
     throw new ResumeServiceError(validation.error || 'Invalid resume file.', 400, 'upload_failed');
   }
 
-  const userUploadDir = path.join(getUploadsDir(), userId);
+  const uploadsRoot = path.resolve(getUploadsDir());
+  const userUploadDir = path.resolve(uploadsRoot, path.basename(userId));
+  if (!userUploadDir.startsWith(`${uploadsRoot}${path.sep}`)) {
+    throw new ResumeServiceError('Invalid upload directory.', 400, 'upload_failed');
+  }
   fs.mkdirSync(userUploadDir, { recursive: true });
 
   const resumeId = crypto.randomUUID();
   const storedFilename = `${resumeId}${validation.extension}`;
-  const storedPath = path.join(userUploadDir, storedFilename);
+  const storedPath = resolveContainedPath(userUploadDir, storedFilename);
 
   // Write file privately
   fs.writeFileSync(storedPath, buffer);
@@ -114,49 +127,60 @@ export async function uploadAndProcessResume(
   const db = getDb();
   const now = new Date().toISOString();
 
-  // Safely replace previous active resume only after new extraction succeeds
+  // Safely capture previous active files, commit DB swap atomically, then delete old files
   const previousActives = db
     .prepare('SELECT id, stored_filename FROM resumes WHERE user_id = ? AND is_active = 1')
     .all(userId) as Array<{ id: string; stored_filename: string }>;
 
+  const status: ResumeProcessingStatus = 'review_required';
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.prepare('UPDATE resumes SET is_active = 0 WHERE user_id = ? AND is_active = 1').run(userId);
+
+    db.prepare(
+      `INSERT INTO resumes (id, user_id, original_filename, stored_filename, file_size, mime_type, upload_date, processing_status, error_message, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 1)`
+    ).run(
+      resumeId,
+      userId,
+      path.basename(originalFilename),
+      storedFilename,
+      buffer.length,
+      validation.mimeType,
+      now,
+      status
+    );
+
+    db.prepare(
+      `INSERT INTO resume_extractions (id, resume_id, user_id, raw_text, extracted_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(
+      crypto.randomUUID(),
+      resumeId,
+      userId,
+      extraction.rawText,
+      JSON.stringify({
+        profile: extraction.profile,
+        warnings: extraction.warnings,
+      }),
+      now
+    );
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    if (fs.existsSync(storedPath)) {
+      fs.rmSync(storedPath, { force: true });
+    }
+    throw err;
+  }
+
   for (const prev of previousActives) {
-    const prevPath = path.join(userUploadDir, prev.stored_filename);
+    const prevPath = resolveContainedPath(userUploadDir, prev.stored_filename);
     if (fs.existsSync(prevPath)) {
       fs.rmSync(prevPath, { force: true });
     }
   }
-
-  db.prepare('UPDATE resumes SET is_active = 0 WHERE user_id = ? AND is_active = 1').run(userId);
-
-  const status: ResumeProcessingStatus = 'review_required';
-  db.prepare(
-    `INSERT INTO resumes (id, user_id, original_filename, stored_filename, file_size, mime_type, upload_date, processing_status, error_message, is_active)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 1)`
-  ).run(
-    resumeId,
-    userId,
-    path.basename(originalFilename),
-    storedFilename,
-    buffer.length,
-    validation.mimeType,
-    now,
-    status
-  );
-
-  db.prepare(
-    `INSERT INTO resume_extractions (id, resume_id, user_id, raw_text, extracted_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(
-    crypto.randomUUID(),
-    resumeId,
-    userId,
-    extraction.rawText,
-    JSON.stringify({
-      profile: extraction.profile,
-      warnings: extraction.warnings,
-    }),
-    now
-  );
 
   invalidateCareerSnapshot(userId, 'resume_uploaded');
 
@@ -203,15 +227,18 @@ export function removeActiveResume(userId: string): boolean {
 
   if (actives.length === 0) return false;
 
-  const userUploadDir = path.join(getUploadsDir(), userId);
-  for (const item of actives) {
-    const filePath = path.join(userUploadDir, item.stored_filename);
-    if (fs.existsSync(filePath)) {
-      fs.rmSync(filePath, { force: true });
-    }
-  }
+  const uploadsRoot = path.resolve(getUploadsDir());
+  const userUploadDir = path.resolve(uploadsRoot, path.basename(userId));
 
   db.prepare('DELETE FROM resumes WHERE user_id = ? AND is_active = 1').run(userId);
+  if (userUploadDir.startsWith(`${uploadsRoot}${path.sep}`)) {
+    for (const item of actives) {
+      const filePath = resolveContainedPath(userUploadDir, item.stored_filename);
+      if (fs.existsSync(filePath)) {
+        fs.rmSync(filePath, { force: true });
+      }
+    }
+  }
   invalidateCareerSnapshot(userId, 'resume_removed');
   return true;
 }

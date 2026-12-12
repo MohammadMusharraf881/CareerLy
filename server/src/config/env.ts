@@ -23,6 +23,9 @@ export interface AppConfig {
   geminiApiKey: string;
   groqApiKey: string;
   youtubeApiKey: string;
+  adzunaAppId: string;
+  adzunaAppKey: string;
+  joobleApiKey: string;
   aiDailyRequestLimit: number;
   aiTimeoutMs: number;
 }
@@ -39,6 +42,9 @@ export function getConfig(): AppConfig {
     geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
     groqApiKey: (process.env.GROQ_API_KEY || '').trim(),
     youtubeApiKey: (process.env.YOUTUBE_API_KEY || '').trim(),
+    adzunaAppId: (process.env.ADZUNA_APP_ID || '').trim(),
+    adzunaAppKey: (process.env.ADZUNA_APP_KEY || '').trim(),
+    joobleApiKey: (process.env.JOOBLE_API_KEY || '').trim(),
     aiDailyRequestLimit: Math.max(10, Number(process.env.AI_DAILY_REQUEST_LIMIT || 200)),
     aiTimeoutMs: Math.max(5000, Number(process.env.AI_TIMEOUT_MS || 20000)),
   };
@@ -52,6 +58,8 @@ export function getIntegrationStatus() {
   const geminiConfigured = cfg.geminiApiKey.length > 0;
   const groqConfigured = cfg.groqApiKey.length > 0;
   const youtubeConfigured = cfg.youtubeApiKey.length > 0;
+  const adzunaConfigured = cfg.adzunaAppId.length > 0 && cfg.adzunaAppKey.length > 0;
+  const joobleConfigured = cfg.joobleApiKey.length > 0;
   const anyAiConfigured = geminiConfigured || groqConfigured;
 
   const activeProvider: AiProviderName | null =
@@ -78,11 +86,17 @@ export function getIntegrationStatus() {
     },
     integrations: {
       youtubeConfigured,
+      adzunaIndiaConfigured: adzunaConfigured,
+      joobleIndiaConfigured: joobleConfigured,
       remotivePublicApi: true,
       arbeitnowPublicApi: true,
       browserSpeechApi: true,
     },
     missingRequired: anyAiConfigured ? [] : ['GEMINI_API_KEY or GROQ_API_KEY'],
-    missingOptional: youtubeConfigured ? [] : ['YOUTUBE_API_KEY'],
+    missingOptional: [
+      ...(youtubeConfigured ? [] : ['YOUTUBE_API_KEY']),
+      ...(adzunaConfigured ? [] : ['ADZUNA_APP_ID / ADZUNA_APP_KEY (India city jobs)']),
+      ...(joobleConfigured ? [] : ['JOOBLE_API_KEY (India city jobs)']),
+    ],
   };
 }

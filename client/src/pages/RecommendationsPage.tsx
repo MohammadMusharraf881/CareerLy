@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Sparkles, Save, ArrowRight } from 'lucide-react';
 import { api } from '../api/client';
 import { useToast } from '../context/ToastContext';
+import { ErrorStateCard, LoadingSkeleton } from '../components/ui/StateBanner';
 import type { DiscoveredJob, JobPreferences } from '../types';
 
 export function RecommendationsPage() {
@@ -16,6 +17,7 @@ export function RecommendationsPage() {
   } | null>(null);
   const [prefs, setPrefs] = useState<JobPreferences | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [rolesInput, setRolesInput] = useState('');
   const [locsInput, setLocsInput] = useState('');
   const [goalsInput, setGoalsInput] = useState('');
@@ -23,6 +25,7 @@ export function RecommendationsPage() {
 
   const loadAll = () => {
     setLoading(true);
+    setLoadError('');
     Promise.all([api.discovery.recommendations(), api.discovery.getPreferences()])
       .then(([r, p]) => {
         setRecs(r);
@@ -31,7 +34,10 @@ export function RecommendationsPage() {
         setLocsInput(p.preferences.preferredLocations.join(', '));
         setGoalsInput(p.preferences.careerGoals);
       })
-      .catch(() => showToast('Failed to load recommendations.', 'error'))
+      .catch(() => {
+        setLoadError('Failed to load job recommendations. Please try again.');
+        showToast('Failed to load recommendations.', 'error');
+      })
       .finally(() => setLoading(false));
   };
 
@@ -173,8 +179,10 @@ export function RecommendationsPage() {
         </button>
       </form>
 
-      {loading || !recs ? (
-        <div className="h-40 bg-slate-200 rounded-xl animate-pulse" />
+      {loading ? (
+        <LoadingSkeleton rows={3} />
+      ) : loadError || !recs ? (
+        <ErrorStateCard message={loadError || 'Unable to load recommendations.'} onRetry={loadAll} />
       ) : (
         <div className="space-y-8">
           {renderGroup(

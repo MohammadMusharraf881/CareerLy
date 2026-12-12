@@ -13,6 +13,8 @@ import {
 import { api, ApiError } from '../api/client';
 import { useToast } from '../context/ToastContext';
 import type { ResumeVersion, TargetJob } from '../types';
+import { ConfirmModal } from '../components/ui/ConfirmModal';
+import { ErrorStateCard } from '../components/ui/StateBanner';
 
 export function ResumeImprovementPage() {
   const { showToast } = useToast();
@@ -20,6 +22,9 @@ export function ResumeImprovementPage() {
   const [jobs, setJobs] = useState<TargetJob[]>([]);
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [pendingDeleteVersion, setPendingDeleteVersion] = useState<ResumeVersion | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const [targetJobId, setTargetJobId] = useState<string>('');
   const [versionName, setVersionName] = useState('');
@@ -29,7 +34,9 @@ export function ResumeImprovementPage() {
   const [editDraft, setEditDraft] = useState('');
   const [showCompare, setShowCompare] = useState(false);
 
-  useEffect(() => {
+  const loadStudio = () => {
+    setLoading(true);
+    setLoadError('');
     Promise.all([api.resumeImprovement.list(), api.jobs.list()])
       .then(([vRes, jRes]) => {
         setVersions(vRes.versions);
@@ -38,8 +45,16 @@ export function ResumeImprovementPage() {
           setSelectedVersionId(vRes.versions[0].id);
         }
       })
-      .catch((err) => showToast(err.message || 'Failed to load resume studio.', 'error'))
+      .catch((err) => {
+        const msg = err instanceof ApiError ? err.message : 'Failed to load resume studio.';
+        setLoadError(msg);
+        showToast(msg, 'error');
+      })
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadStudio();
   }, []);
 
   const activeVersion = versions.find((v) => v.id === selectedVersionId) ?? null;
@@ -101,17 +116,22 @@ export function ResumeImprovementPage() {
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const confirmDeleteVersion = async () => {
+    if (!pendingDeleteVersion) return;
+    setDeleting(true);
     try {
-      await api.resumeImprovement.remove(id);
-      const next = versions.filter((v) => v.id !== id);
+      await api.resumeImprovement.remove(pendingDeleteVersion.id);
+      const next = versions.filter((v) => v.id !== pendingDeleteVersion.id);
       setVersions(next);
-      if (selectedVersionId === id) {
+      if (selectedVersionId === pendingDeleteVersion.id) {
         setSelectedVersionId(next[0]?.id ?? null);
       }
       showToast('Version deleted.', 'info');
+      setPendingDeleteVersion(null);
     } catch {
       showToast('Failed to delete version.', 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -172,6 +192,8 @@ export function ResumeImprovementPage() {
 
       {loading ? (
         <div className="h-40 bg-slate-200 rounded-xl animate-pulse" />
+      ) : loadError ? (
+        <ErrorStateCard message={loadError} onRetry={loadStudio} />
       ) : versions.length === 0 ? (
         <div className="bg-white rounded-xl border border-slate-200 p-8 text-center">
           <FileEdit className="h-10 w-10 text-slate-300 mx-auto mb-3" />
@@ -190,32 +212,32 @@ export function ResumeImprovementPage() {
             {versions.map((v) => (
               <div
                 key={v.id}
-                onClick={() => setSelectedVersionId(v.id)}
-                className={`cursor-pointer rounded-xl border p-3.5 transition-colors ${
+                className={`rounded-xl border p-3.5 transition-colors flex items-start justify-between gap-2 ${
                   v.id === activeVersion?.id
                     ? 'border-indigo-500 bg-indigo-50/60'
                     : 'border-slate-200 bg-white hover:bg-slate-50'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <p className="text-sm font-semibold text-slate-900 leading-snug">
+                <button
+                  type="button"
+                  onClick={() => setSelectedVersionId(v.id)}
+                  className="text-left flex-1 min-w-0"
+                >
+                  <p className="text-sm font-semibold text-slate-900 leading-snug truncate">
                     {v.versionName}
                   </p>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDelete(v.id);
-                    }}
-                    aria-label="Delete version"
-                    className="text-slate-400 hover:text-rose-600"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-                <p className="text-xs text-slate-500 mt-1">
-                  {v.suggestions.filter((s) => s.status === 'pending').length} pending suggestions
-                </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {v.suggestions.filter((s) => s.status === 'pending').length} pending suggestions
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingDeleteVersion(v)}
+                  aria-label={`Delete version ${v.versionName}`}
+                  className="text-slate-400 hover:text-rose-600 p-1 shrink-0"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
               </div>
             ))}
           </div>
@@ -403,6 +425,16 @@ export function ResumeImprovementPage() {
           )}
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(pendingDeleteVersion)}
+        title="Delete Resume Version?"
+        description={`Permanently delete "${pendingDeleteVersion?.versionName || ''}" and its suggestion history? Your main Career Profile remains untouched.`}
+        confirmLabel="Delete Version"
+        busy={deleting}
+        onConfirm={confirmDeleteVersion}
+        onCancel={() => setPendingDeleteVersion(null)}
+      />
     </div>
   );
 }

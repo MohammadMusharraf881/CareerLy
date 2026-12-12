@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/authMiddleware.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
 import {
   getActiveResume,
   getActiveResumeExtraction,
@@ -18,6 +19,12 @@ const upload = multer({
   },
 });
 
+const uploadRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  message: 'Too many resume uploads. Please wait a few minutes and try again.',
+});
+
 resumeRouter.use(requireAuth);
 
 resumeRouter.get('/', (req: AuthenticatedRequest, res) => {
@@ -31,7 +38,7 @@ resumeRouter.get('/', (req: AuthenticatedRequest, res) => {
   res.json({ resume, extractedProfile: null, warnings: [] });
 });
 
-resumeRouter.post('/upload', (req: AuthenticatedRequest, res) => {
+resumeRouter.post('/upload', uploadRateLimiter, (req: AuthenticatedRequest, res) => {
   upload.single('resume')(req, res, async (multerErr) => {
     if (multerErr) {
       if (multerErr instanceof multer.MulterError && multerErr.code === 'LIMIT_FILE_SIZE') {

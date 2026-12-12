@@ -22,6 +22,7 @@ export function initDatabase(dbPath?: string): DatabaseSync {
 
   const db = new DatabaseSync(resolvedPath);
   db.exec('PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA busy_timeout = 5000;');
   if (resolvedPath !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL;');
   }

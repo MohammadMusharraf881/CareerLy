@@ -21,7 +21,7 @@ export function sanitizeUntrustedText(text: string, maxChars = 6000): string {
   return text.slice(0, maxChars).replace(/<\/?untrusted_document>/gi, '');
 }
 
-function redactSecrets(msg: string): string {
+export function redactSecrets(msg: string): string {
   const cfg = getConfig();
   let out = msg;
   for (const key of [cfg.geminiApiKey, cfg.groqApiKey, cfg.youtubeApiKey]) {
@@ -29,6 +29,9 @@ function redactSecrets(msg: string): string {
       out = out.split(key).join('[REDACTED]');
     }
   }
+  // Scrub recognizable provider key formats even if echoed differently
+  out = out.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
+  out = out.replace(/gsk_[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
   return out;
 }
 
@@ -96,14 +99,23 @@ export function getApiUsageSummary(userId?: string) {
           .get()
   ) as { calls: number; tokens: number };
 
-  const byFeature = db
-    .prepare(
-      `SELECT feature, COUNT(*) as calls, COALESCE(SUM(total_tokens), 0) as tokens
-       FROM api_usage_logs
-       WHERE created_at LIKE ?
-       GROUP BY feature`
-    )
-    .all(`${todayPrefix}%`);
+  const byFeature = userId
+    ? db
+        .prepare(
+          `SELECT feature, COUNT(*) as calls, COALESCE(SUM(total_tokens), 0) as tokens
+           FROM api_usage_logs
+           WHERE created_at LIKE ? AND user_id = ?
+           GROUP BY feature`
+        )
+        .all(`${todayPrefix}%`, userId)
+    : db
+        .prepare(
+          `SELECT feature, COUNT(*) as calls, COALESCE(SUM(total_tokens), 0) as tokens
+           FROM api_usage_logs
+           WHERE created_at LIKE ?
+           GROUP BY feature`
+        )
+        .all(`${todayPrefix}%`);
 
   return {
     todayCalls: todayCount,
@@ -154,6 +166,7 @@ async function callSingleProvider(
 
   if (provider === 'gemini') {
     const ai = new GoogleGenAI({ apiKey: cfg.geminiApiKey });
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const response = await Promise.race([
       ai.models.generateContent({
         model,
@@ -164,10 +177,13 @@ async function callSingleProvider(
           ...(options.jsonMode ? { responseMimeType: 'application/json' } : {}),
         },
       }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Gemini request timed out')), cfg.aiTimeoutMs)
-      ),
-    ]);
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Gemini request timed out')), cfg.aiTimeoutMs);
+        timer.unref?.();
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
 
     const usage = response.usageMetadata;
     return {
@@ -341,5 +357,14 @@ export async function generateStructuredAiJson<T>(options: {
   }
 
   const safeMsg = redactSecrets(lastError instanceof Error ? lastError.message : 'AI JSON error');
-  throw new AiUnavailableError(`Structured AI request failed: ${safeMsg}`, 'INVALID_JSON');
+  const isRateLimit = /429|quota|rate.?limit|resource_exhausted/i.test(safeMsg);
+  const isParseOrSchema =
+    lastError instanceof SyntaxError ||
+    (typeof lastError === 'object' && lastError !== null && 'name' in lastError && (lastError as { name?: string }).name === 'ZodError');
+  const code: AiUnavailableError['code'] = isRateLimit
+    ? 'RATE_LIMITED'
+    : isParseOrSchema
+      ? 'INVALID_JSON'
+      : 'PROVIDER_ERROR';
+  throw new AiUnavailableError(`Structured AI request failed: ${safeMsg}`, code);
 }

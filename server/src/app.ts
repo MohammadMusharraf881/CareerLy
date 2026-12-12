@@ -20,12 +20,45 @@ import { getIntegrationStatus } from './config/env.js';
 import { getApiUsageSummary } from './services/aiProviderService.js';
 import { requireAuth, type AuthenticatedRequest } from './middleware/authMiddleware.js';
 
+function parseAllowedOrigins(): string[] {
+  const raw = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+  return raw
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+}
+
 export function createApp() {
   const app = express();
+  app.disable('x-powered-by');
+
+  const allowedOrigins = parseAllowedOrigins();
+  const isProd = process.env.NODE_ENV === 'production';
+  if (isProd) {
+    app.set('trust proxy', 1);
+  }
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    if (isProd) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
 
   app.use(
     cors({
-      origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
+      origin: (origin, callback) => {
+        if (!origin || allowedOrigins.includes(origin)) {
+          callback(null, true);
+        } else {
+          callback(null, false);
+        }
+      },
       credentials: true,
     })
   );
@@ -68,8 +101,18 @@ export function createApp() {
   }
 
   app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    const message = err instanceof Error ? err.message : 'Internal server error';
-    res.status(500).json({ error: message });
+    if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
+    if (typeof err === 'object' && err !== null && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+      res.status(413).json({ error: 'Request payload is too large.' });
+      return;
+    }
+    if (process.env.NODE_ENV !== 'test') {
+      console.error('[server-error]', err instanceof Error ? err.name : 'UnknownError');
+    }
+    res.status(500).json({ error: 'Internal server error' });
   });
 
   return app;

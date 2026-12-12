@@ -287,11 +287,16 @@ export const api = {
   },
 
   discovery: {
-    sync: (query?: string) =>
-      request<{ syncedCount: number; sourcesChecked: string[]; errors: string[]; alertsTriggered: number }>(
-        '/discovery/sync',
-        { method: 'POST', body: JSON.stringify({ query }) }
-      ),
+    sync: (query?: string, location?: string) =>
+      request<{
+        syncedCount: number;
+        indiaCount: number;
+        duplicatesRemoved: number;
+        sourcesChecked: string[];
+        skippedOptional: string[];
+        errors: string[];
+        alertsTriggered: number;
+      }>('/discovery/sync', { method: 'POST', body: JSON.stringify({ query, location }) }),
     importJob: (payload: {
       title: string;
       company: string;
@@ -310,9 +315,15 @@ export const api = {
       Object.entries(params).forEach(([k, v]) => {
         if (v !== undefined && v !== '' && v !== false) sp.set(k, String(v));
       });
-      return request<{ jobs: DiscoveredJob[]; total: number; page: number; limit: number }>(
-        `/discovery/search?${sp.toString()}`
-      );
+      return request<{
+        jobs: DiscoveredJob[];
+        total: number;
+        page: number;
+        limit: number;
+        normalizedLocation?: string;
+        alternatives?: string[];
+        emptyMessage?: string;
+      }>(`/discovery/search?${sp.toString()}`);
     },
     recommendations: () =>
       request<{
@@ -369,7 +380,22 @@ export const api = {
     deleteAlert: (id: string) => request<{ ok: boolean }>(`/discovery/alerts/${id}`, { method: 'DELETE' }),
     markNotificationRead: (id: string) =>
       request<{ ok: boolean }>(`/discovery/alerts/notifications/${id}/read`, { method: 'POST' }),
-    companies: () => request<{ companies: CompanyIntel[] }>('/discovery/companies'),
+    companies: (params?: {
+      origin?: string;
+      category?: string;
+      location?: string;
+      search?: string;
+      hiringOnly?: boolean;
+    }) => {
+      const sp = new URLSearchParams();
+      if (params) {
+        Object.entries(params).forEach(([k, v]) => {
+          if (v !== undefined && v !== '' && v !== false) sp.set(k, String(v));
+        });
+      }
+      const qs = sp.toString();
+      return request<{ companies: CompanyIntel[] }>(`/discovery/companies${qs ? `?${qs}` : ''}`);
+    },
     analytics: () => request<any>('/discovery/analytics'),
   },
 
