@@ -12,12 +12,12 @@ import {
 export const jobRouter = Router();
 jobRouter.use(requireAuth);
 
-jobRouter.get('/', (req: AuthenticatedRequest, res) => {
-  const jobs = listTargetJobs(req.user!.id);
+jobRouter.get('/', async (req: AuthenticatedRequest, res) => {
+  const jobs = await listTargetJobs(req.user!.id);
   res.json({ jobs });
 });
 
-jobRouter.post('/', (req: AuthenticatedRequest, res) => {
+jobRouter.post('/', async (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     title: z.string().min(2, 'Job title is required'),
     company: z.string().optional(),
@@ -30,12 +30,12 @@ jobRouter.post('/', (req: AuthenticatedRequest, res) => {
     return;
   }
 
-  const job = createTargetJob(req.user!.id, parsed.data);
+  const job = await createTargetJob(req.user!.id, parsed.data);
   res.status(201).json({ job });
 });
 
-jobRouter.get('/:id', (req: AuthenticatedRequest, res) => {
-  const job = getTargetJob(req.user!.id, String(req.params.id));
+jobRouter.get('/:id', async (req: AuthenticatedRequest, res) => {
+  const job = await getTargetJob(req.user!.id, String(req.params.id));
   if (!job) {
     res.status(404).json({ error: 'Target job not found.' });
     return;
@@ -43,7 +43,7 @@ jobRouter.get('/:id', (req: AuthenticatedRequest, res) => {
   res.json({ job });
 });
 
-jobRouter.patch('/:id/status', (req: AuthenticatedRequest, res) => {
+jobRouter.patch('/:id/status', async (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     status: z.enum([
       'saved',
@@ -64,7 +64,7 @@ jobRouter.patch('/:id/status', (req: AuthenticatedRequest, res) => {
     res.status(400).json({ error: 'Invalid status value.' });
     return;
   }
-  const updated = updateTargetJobStatus(req.user!.id, String(req.params.id), parsed.data.status);
+  const updated = await updateTargetJobStatus(req.user!.id, String(req.params.id), parsed.data.status);
   if (!updated) {
     res.status(404).json({ error: 'Target job not found.' });
     return;
@@ -72,8 +72,8 @@ jobRouter.patch('/:id/status', (req: AuthenticatedRequest, res) => {
   res.json({ job: updated });
 });
 
-jobRouter.delete('/:id', (req: AuthenticatedRequest, res) => {
-  const deleted = deleteTargetJob(req.user!.id, String(req.params.id));
+jobRouter.delete('/:id', async (req: AuthenticatedRequest, res) => {
+  const deleted = await deleteTargetJob(req.user!.id, String(req.params.id));
   if (!deleted) {
     res.status(404).json({ error: 'Target job not found.' });
     return;

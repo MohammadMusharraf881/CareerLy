@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getDb, getUploadsDir } from '../db/database.js';
+import { getUploadsDir } from '../db/database.js';
+import { getAsyncDb, type AsyncDb } from '../db/dbAdapter.js';
 import type { User, CareerProfileData } from '../types/index.js';
 
 const SCRYPT_KEYLEN = 64;
@@ -105,8 +106,8 @@ export async function registerUser(input: {
     throw new AuthError('You must accept the Terms of Service and Privacy Policy.', 400);
   }
 
-  const db = getDb();
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: string } | undefined;
+  const db = getAsyncDb();
+  const existing = await db.get<{ id: string }>('SELECT id FROM users WHERE email = ?', email);
   if (existing) {
     throw new AuthError('An account with this email already exists.', 409);
   }
@@ -116,25 +117,31 @@ export async function registerUser(input: {
   const passwordHash = await hashPassword(input.password);
   const initialProfile = createEmptyProfile(fullName, email);
 
-  let session: { token: string; expiresAt: string };
-  db.exec('BEGIN IMMEDIATE;');
-  try {
-    db.prepare(
+  const session = await db.transaction(async (tx) => {
+    await tx.run(
       `INSERT INTO users (id, full_name, email, password_hash, terms_accepted_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(userId, fullName, email, passwordHash, now, now, now);
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      userId,
+      fullName,
+      email,
+      passwordHash,
+      now,
+      now,
+      now
+    );
 
-    db.prepare(
+    await tx.run(
       `INSERT INTO career_profiles (user_id, career_stage, profile_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(userId, initialProfile.careerStage, JSON.stringify(initialProfile), now, now);
+       VALUES (?, ?, ?, ?, ?)`,
+      userId,
+      initialProfile.careerStage,
+      JSON.stringify(initialProfile),
+      now,
+      now
+    );
 
-    session = createSession(userId, false);
-    db.exec('COMMIT;');
-  } catch (err) {
-    db.exec('ROLLBACK;');
-    throw err;
-  }
+    return createSession(userId, false, tx);
+  });
 
   return {
     user: { id: userId, fullName, email, createdAt: now, updatedAt: now },
@@ -149,20 +156,16 @@ export async function loginUser(input: {
   rememberMe?: boolean;
 }): Promise<{ user: User; token: string; expiresAt: string; rememberMe: boolean }> {
   const email = input.email.trim().toLowerCase();
-  const db = getDb();
+  const db = getAsyncDb();
 
-  const row = db
-    .prepare('SELECT id, full_name, email, password_hash, created_at, updated_at FROM users WHERE email = ?')
-    .get(email) as
-    | {
-        id: string;
-        full_name: string;
-        email: string;
-        password_hash: string;
-        created_at: string;
-        updated_at: string;
-      }
-    | undefined;
+  const row = await db.get<{
+    id: string;
+    full_name: string;
+    email: string;
+    password_hash: string;
+    created_at: string;
+    updated_at: string;
+  }>('SELECT id, full_name, email, password_hash, created_at, updated_at FROM users WHERE email = ?', email);
 
   if (!row) {
     throw new AuthError('Invalid email or password.', 401);
@@ -174,7 +177,7 @@ export async function loginUser(input: {
   }
 
   const rememberMe = Boolean(input.rememberMe);
-  const session = createSession(row.id, rememberMe);
+  const session = await createSession(row.id, rememberMe);
 
   return {
     user: {
@@ -190,50 +193,57 @@ export async function loginUser(input: {
   };
 }
 
-export function createSession(userId: string, rememberMe: boolean): { token: string; expiresAt: string } {
-  const db = getDb();
+export async function createSession(
+  userId: string,
+  rememberMe: boolean,
+  tx?: AsyncDb
+): Promise<{ token: string; expiresAt: string }> {
+  const db = tx ?? getAsyncDb();
   const token = crypto.randomBytes(32).toString('hex');
   const tokenHash = hashSessionToken(token);
   const now = new Date();
   const ttlMs = rememberMe ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
   const expiresAt = new Date(now.getTime() + ttlMs).toISOString();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO sessions (id, user_id, token_hash, remember_me, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(crypto.randomUUID(), userId, tokenHash, rememberMe ? 1 : 0, expiresAt, now.toISOString());
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    crypto.randomUUID(),
+    userId,
+    tokenHash,
+    rememberMe ? 1 : 0,
+    expiresAt,
+    now.toISOString()
+  );
 
   return { token, expiresAt };
 }
 
-export function getUserBySessionToken(token: string): User | null {
+export async function getUserBySessionToken(token: string): Promise<User | null> {
   if (!token) return null;
-  const db = getDb();
+  const db = getAsyncDb();
   const tokenHash = hashSessionToken(token);
 
-  const row = db
-    .prepare(
-      `SELECT s.id as session_id, s.expires_at, u.id, u.full_name, u.email, u.created_at, u.updated_at
-       FROM sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = ?`
-    )
-    .get(tokenHash) as
-    | {
-        session_id: string;
-        expires_at: string;
-        id: string;
-        full_name: string;
-        email: string;
-        created_at: string;
-        updated_at: string;
-      }
-    | undefined;
+  const row = await db.get<{
+    session_id: string;
+    expires_at: string;
+    id: string;
+    full_name: string;
+    email: string;
+    created_at: string;
+    updated_at: string;
+  }>(
+    `SELECT s.id as session_id, s.expires_at, u.id, u.full_name, u.email, u.created_at, u.updated_at
+     FROM sessions s
+     JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = ?`,
+    tokenHash
+  );
 
   if (!row) return null;
 
   if (new Date(row.expires_at).getTime() <= Date.now()) {
-    db.prepare('DELETE FROM sessions WHERE id = ?').run(row.session_id);
+    await db.run('DELETE FROM sessions WHERE id = ?', row.session_id);
     return null;
   }
 
@@ -246,30 +256,31 @@ export function getUserBySessionToken(token: string): User | null {
   };
 }
 
-export function deleteSessionByToken(token: string): void {
+export async function deleteSessionByToken(token: string): Promise<void> {
   if (!token) return;
-  const db = getDb();
+  const db = getAsyncDb();
   const tokenHash = hashSessionToken(token);
-  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+  await db.run('DELETE FROM sessions WHERE token_hash = ?', tokenHash);
 }
 
-export function updateAccountDetails(userId: string, fullName: string): User {
+export async function updateAccountDetails(userId: string, fullName: string): Promise<User> {
   const trimmed = fullName.trim();
   if (trimmed.length < 2) {
     throw new AuthError('Full name must be at least 2 characters.', 400);
   }
-  const db = getDb();
+  const db = getAsyncDb();
   const now = new Date().toISOString();
-  db.prepare('UPDATE users SET full_name = ?, updated_at = ? WHERE id = ?').run(trimmed, now, userId);
-  const updated = db
-    .prepare('SELECT id, full_name, email, created_at, updated_at FROM users WHERE id = ?')
-    .get(userId) as {
+  await db.run('UPDATE users SET full_name = ?, updated_at = ? WHERE id = ?', trimmed, now, userId);
+  const updated = await db.get<{
     id: string;
     full_name: string;
     email: string;
     created_at: string;
     updated_at: string;
-  };
+  }>('SELECT id, full_name, email, created_at, updated_at FROM users WHERE id = ?', userId);
+  if (!updated) {
+    throw new AuthError('Account not found.', 404);
+  }
   return {
     id: updated.id,
     fullName: updated.full_name,
@@ -280,10 +291,11 @@ export function updateAccountDetails(userId: string, fullName: string): User {
 }
 
 export async function deleteUserAccount(userId: string, password: string): Promise<void> {
-  const db = getDb();
-  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(userId) as
-    | { password_hash: string }
-    | undefined;
+  const db = getAsyncDb();
+  const row = await db.get<{ password_hash: string }>(
+    'SELECT password_hash FROM users WHERE id = ?',
+    userId
+  );
   if (!row) {
     throw new AuthError('Account not found.', 404);
   }
@@ -293,7 +305,7 @@ export async function deleteUserAccount(userId: string, password: string): Promi
   }
 
   // Delete authoritative DB records first (cascades sessions, profile, evidence, etc.)
-  db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+  await db.run('DELETE FROM users WHERE id = ?', userId);
 
   // Then remove user's uploaded resume files from disk with path containment check
   const uploadsRoot = path.resolve(getUploadsDir());

@@ -1,8 +1,8 @@
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import type { CareerProfileData, StoredCareerProfile } from '../types/index.js';
 import { createEmptyProfile } from './authService.js';
 import { calculateProfileCompletion } from './completionCalculator.js';
-import { invalidateCareerSnapshot } from './snapshotInvalidation.js';
+import { invalidateCareerSnapshotAsync } from './snapshotInvalidation.js';
 
 function deduplicateStrings(items: string[]): string[] {
   const seen = new Set<string>();
@@ -105,30 +105,35 @@ function normalizeConfirmedProfile(data: CareerProfileData): CareerProfileData {
   };
 }
 
-export function getCareerProfile(userId: string): StoredCareerProfile {
-  const db = getDb();
-  const row = db
-    .prepare('SELECT user_id, career_stage, profile_json, created_at, updated_at FROM career_profiles WHERE user_id = ?')
-    .get(userId) as
-    | {
-        user_id: string;
-        career_stage: string;
-        profile_json: string;
-        created_at: string;
-        updated_at: string;
-      }
-    | undefined;
+export async function getCareerProfile(userId: string): Promise<StoredCareerProfile> {
+  const db = getAsyncDb();
+  const row = await db.get<{
+    user_id: string;
+    career_stage: string;
+    profile_json: string;
+    created_at: string;
+    updated_at: string;
+  }>(
+    'SELECT user_id, career_stage, profile_json, created_at, updated_at FROM career_profiles WHERE user_id = ?',
+    userId
+  );
 
   if (!row) {
-    const user = db.prepare('SELECT full_name, email FROM users WHERE id = ?').get(userId) as
-      | { full_name: string; email: string }
-      | undefined;
+    const user = await db.get<{ full_name: string; email: string }>(
+      'SELECT full_name, email FROM users WHERE id = ?',
+      userId
+    );
     const empty = createEmptyProfile(user?.full_name ?? '', user?.email ?? '');
     const now = new Date().toISOString();
-    db.prepare(
+    await db.run(
       `INSERT INTO career_profiles (user_id, career_stage, profile_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(userId, empty.careerStage, JSON.stringify(empty), now, now);
+       VALUES (?, ?, ?, ?, ?)`,
+      userId,
+      empty.careerStage,
+      JSON.stringify(empty),
+      now,
+      now
+    );
 
     return {
       ...empty,
@@ -149,43 +154,54 @@ export function getCareerProfile(userId: string): StoredCareerProfile {
   };
 }
 
-export function saveCareerProfile(
+export async function saveCareerProfile(
   userId: string,
   profileData: CareerProfileData,
   markActiveResumeSaved = false
-): StoredCareerProfile {
-  const db = getDb();
+): Promise<StoredCareerProfile> {
+  const db = getAsyncDb();
   const normalized = normalizeConfirmedProfile(profileData);
   const now = new Date().toISOString();
 
-  const existing = db
-    .prepare('SELECT created_at FROM career_profiles WHERE user_id = ?')
-    .get(userId) as { created_at: string } | undefined;
+  const existing = await db.get<{ created_at: string }>(
+    'SELECT created_at FROM career_profiles WHERE user_id = ?',
+    userId
+  );
 
   const createdAt = existing?.created_at ?? now;
 
   if (existing) {
-    db.prepare(
+    await db.run(
       `UPDATE career_profiles
        SET career_stage = ?, profile_json = ?, updated_at = ?
-       WHERE user_id = ?`
-    ).run(normalized.careerStage, JSON.stringify(normalized), now, userId);
+       WHERE user_id = ?`,
+      normalized.careerStage,
+      JSON.stringify(normalized),
+      now,
+      userId
+    );
   } else {
-    db.prepare(
+    await db.run(
       `INSERT INTO career_profiles (user_id, career_stage, profile_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(userId, normalized.careerStage, JSON.stringify(normalized), createdAt, now);
+       VALUES (?, ?, ?, ?, ?)`,
+      userId,
+      normalized.careerStage,
+      JSON.stringify(normalized),
+      createdAt,
+      now
+    );
   }
 
   if (markActiveResumeSaved) {
-    db.prepare(
+    await db.run(
       `UPDATE resumes
        SET processing_status = 'profile_saved'
-       WHERE user_id = ? AND is_active = 1 AND processing_status IN ('extraction_successful', 'review_required')`
-    ).run(userId);
+       WHERE user_id = ? AND is_active = 1 AND processing_status IN ('extraction_successful', 'review_required')`,
+      userId
+    );
   }
 
-  invalidateCareerSnapshot(userId, 'career_profile_saved');
+  await invalidateCareerSnapshotAsync(userId, 'career_profile_saved');
 
   return {
     ...normalized,

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import type {
   DiscoveredJob,
   DiscoveredJobRequirements,
@@ -106,8 +106,8 @@ export interface NormalizedJobInput {
   verificationStatus?: 'source_confirmed' | 'unverified_source';
 }
 
-export function normalizeAndUpsertJob(input: NormalizedJobInput): DiscoveredJob {
-  const db = getDb();
+export async function normalizeAndUpsertJob(input: NormalizedJobInput): Promise<DiscoveredJob> {
+  const db = getAsyncDb();
   const now = new Date().toISOString();
   const cleanDesc = stripHtml(input.description);
   const baseReqs = extractJobRequirements(cleanDesc);
@@ -150,26 +150,29 @@ export function normalizeAndUpsertJob(input: NormalizedJobInput): DiscoveredJob 
   }
 
   // Deduplicate by (source_name, external_id) or normalized (title + company)
-  const existingByExt = db
-    .prepare('SELECT id FROM discovered_jobs WHERE source_name = ? AND external_id = ?')
-    .get(input.sourceName, input.externalId) as { id: string } | undefined;
+  const existingByExt = await db.get<{ id: string }>(
+    'SELECT id FROM discovered_jobs WHERE source_name = ? AND external_id = ?',
+    input.sourceName,
+    input.externalId
+  );
 
   const existingByTitleCo = !existingByExt
-    ? (db
-        .prepare('SELECT id FROM discovered_jobs WHERE lower(title) = lower(?) AND lower(company) = lower(?)')
-        .get(input.title.trim(), input.company.trim()) as { id: string } | undefined)
+    ? await db.get<{ id: string }>(
+        'SELECT id FROM discovered_jobs WHERE lower(title) = lower(?) AND lower(company) = lower(?)',
+        input.title.trim(),
+        input.company.trim()
+      )
     : undefined;
 
   const existingId = existingByExt?.id ?? existingByTitleCo?.id;
 
   if (existingId) {
-    db.prepare(
+    await db.run(
       `UPDATE discovered_jobs SET
         apply_url = ?, location = ?, description = ?, extracted_requirements_json = ?,
         last_checked_at = ?, freshness_status = ?, suspicious_flags_json = ?,
         is_flagged = CASE WHEN is_flagged = 1 THEN 1 ELSE ? END
-       WHERE id = ?`
-    ).run(
+       WHERE id = ?`,
       input.applyUrl,
       input.location,
       cleanDesc,
@@ -180,19 +183,18 @@ export function normalizeAndUpsertJob(input: NormalizedJobInput): DiscoveredJob 
       suspiciousFlags.length > 0 ? 1 : 0,
       existingId
     );
-    return getDiscoveredJobById(existingId)!;
+    return (await getDiscoveredJobById(existingId))!;
   }
 
   const id = crypto.randomUUID();
-  db.prepare(
+  await db.run(
     `INSERT INTO discovered_jobs (
       id, external_id, source_name, source_type, source_url, apply_url, title, company,
       company_url, industry, location, city, state, country, work_arrangement, employment_type,
       experience_level, salary_min_lpa, salary_max_lpa, salary_display, education_requirements,
       description, extracted_requirements_json, published_at, deadline_at, last_checked_at,
       freshness_status, verification_status, suspicious_flags_json, is_flagged, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     input.externalId,
     input.sourceName,
@@ -228,10 +230,9 @@ export function normalizeAndUpsertJob(input: NormalizedJobInput): DiscoveredJob 
 
   // Upsert reliable company metadata
   if (input.company.trim()) {
-    db.prepare(
+    await db.run(
       `INSERT OR IGNORE INTO companies (id, name, industry, website, careers_url, location, overview, source_name, source_date, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       crypto.randomUUID(),
       input.company.trim(),
       input.industry ?? 'Technology',
@@ -245,7 +246,7 @@ export function normalizeAndUpsertJob(input: NormalizedJobInput): DiscoveredJob 
     );
   }
 
-  return getDiscoveredJobById(id)!;
+  return (await getDiscoveredJobById(id))!;
 }
 
 function mapDiscoveredJobRow(row: Record<string, unknown>): DiscoveredJob {
@@ -283,11 +284,12 @@ function mapDiscoveredJobRow(row: Record<string, unknown>): DiscoveredJob {
   };
 }
 
-export function getDiscoveredJobById(id: string): DiscoveredJob | null {
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM discovered_jobs WHERE id = ?').get(id) as
-    | Record<string, unknown>
-    | undefined;
+export async function getDiscoveredJobById(id: string): Promise<DiscoveredJob | null> {
+  const db = getAsyncDb();
+  const row = await db.get<Record<string, unknown>>(
+    'SELECT * FROM discovered_jobs WHERE id = ?',
+    id
+  );
   return row ? mapDiscoveredJobRow(row) : null;
 }
 
@@ -311,14 +313,14 @@ export async function syncPublicJobFeeds(
   let duplicatesRemoved = 0;
   const seenKeys = new Set<string>();
 
-  const trackAndUpsert = (input: NormalizedJobInput) => {
+  const trackAndUpsert = async (input: NormalizedJobInput) => {
     const dedupeKey = `${input.title.trim().toLowerCase()}|${input.company.trim().toLowerCase()}`;
     if (seenKeys.has(dedupeKey)) {
       duplicatesRemoved += 1;
       return;
     }
     seenKeys.add(dedupeKey);
-    const saved = normalizeAndUpsertJob(input);
+    const saved = await normalizeAndUpsertJob(input);
     syncedCount += 1;
     if (saved.country === 'India') {
       indiaCount += 1;
@@ -364,7 +366,7 @@ export async function syncPublicJobFeeds(
           const locText = item.location?.display_name
             ? `${item.location.display_name}, India`
             : `${whereQuery}, India`;
-          trackAndUpsert({
+          await trackAndUpsert({
             externalId: String(item.id ?? `${item.title}-${item.company?.display_name ?? ''}`),
             sourceName: 'Adzuna India API',
             sourceType: 'public_api',
@@ -437,7 +439,7 @@ export async function syncPublicJobFeeds(
               ? item.location
               : `${item.location}, India`
             : `${whereQuery}, India`;
-          trackAndUpsert({
+          await trackAndUpsert({
             externalId: String(item.id ?? item.link),
             sourceName: 'Jooble India API',
             sourceType: 'public_api',
@@ -486,7 +488,7 @@ export async function syncPublicJobFeeds(
         }>;
       };
       for (const item of data.jobs ?? []) {
-        trackAndUpsert({
+        await trackAndUpsert({
           externalId: String(item.id),
           sourceName: 'Remotive Public API',
           sourceType: 'public_api',
@@ -530,7 +532,7 @@ export async function syncPublicJobFeeds(
         }>;
       };
       for (const item of (data.data ?? []).slice(0, 20)) {
-        trackAndUpsert({
+        await trackAndUpsert({
           externalId: item.slug,
           sourceName: 'Arbeitnow Public API',
           sourceType: 'public_api',
@@ -572,7 +574,7 @@ export interface JobSearchFilters {
   limit?: number;
 }
 
-export function searchDiscoveredJobs(filters: JobSearchFilters = {}): {
+export async function searchDiscoveredJobs(filters: JobSearchFilters = {}): Promise<{
   jobs: DiscoveredJob[];
   total: number;
   page: number;
@@ -580,11 +582,11 @@ export function searchDiscoveredJobs(filters: JobSearchFilters = {}): {
   normalizedLocation: string;
   alternatives: string[];
   emptyMessage: string;
-} {
-  const db = getDb();
-  const rows = db.prepare('SELECT * FROM discovered_jobs ORDER BY published_at DESC, created_at DESC').all() as Array<
-    Record<string, unknown>
-  >;
+}> {
+  const db = getAsyncDb();
+  const rows = await db.all<Record<string, unknown>>(
+    'SELECT * FROM discovered_jobs ORDER BY published_at DESC, created_at DESC'
+  );
 
   let jobs = rows.map(mapDiscoveredJobRow);
   const normalizedLocation = filters.location?.trim() ? normalizeLocationQuery(filters.location) : '';
@@ -672,15 +674,17 @@ export function searchDiscoveredJobs(filters: JobSearchFilters = {}): {
   return { jobs: paged, total, page, limit, normalizedLocation, alternatives, emptyMessage };
 }
 
-export function reportSuspiciousJob(jobId: string, reason: string): DiscoveredJob | null {
-  const job = getDiscoveredJobById(jobId);
+export async function reportSuspiciousJob(jobId: string, reason: string): Promise<DiscoveredJob | null> {
+  const job = await getDiscoveredJobById(jobId);
   if (!job) return null;
 
   const flags = Array.from(new Set([...job.suspiciousFlags, `User reported: ${reason.trim()}`]));
-  const db = getDb();
-  db.prepare(
-    'UPDATE discovered_jobs SET is_flagged = 1, suspicious_flags_json = ? WHERE id = ?'
-  ).run(JSON.stringify(flags), jobId);
+  const db = getAsyncDb();
+  await db.run(
+    'UPDATE discovered_jobs SET is_flagged = 1, suspicious_flags_json = ? WHERE id = ?',
+    JSON.stringify(flags),
+    jobId
+  );
 
   return getDiscoveredJobById(jobId);
 }

@@ -73,8 +73,12 @@ export function createApp() {
     res.json(getIntegrationStatus());
   });
 
-  app.get('/api/health/usage', requireAuth, (req: AuthenticatedRequest, res) => {
-    res.json(getApiUsageSummary(req.user!.id));
+  app.get('/api/health/usage', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(await getApiUsageSummary(req.user!.id));
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.use('/api/auth', authRouter);

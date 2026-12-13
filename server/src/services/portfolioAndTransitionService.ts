@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import { getCareerProfile } from './profileService.js';
 import { collectUserSkillSet } from './jobService.js';
 import { ROLE_SKILL_BENCHMARKS } from './skillNormalization.js';
 import { getConfig } from '../config/env.js';
-import { invalidateCareerSnapshot } from './snapshotInvalidation.js';
+import { invalidateCareerSnapshotAsync } from './snapshotInvalidation.js';
 
 export interface PortfolioVisibility {
   showSummary: boolean;
@@ -26,14 +26,15 @@ const DEFAULT_VISIBILITY: PortfolioVisibility = {
   showAchievements: true,
 };
 
-export function getPortfolioSettings(userId: string) {
-  const db = getDb();
-  const row = db
-    .prepare('SELECT * FROM career_portfolios WHERE user_id = ?')
-    .get(userId) as Record<string, unknown> | undefined;
+export async function getPortfolioSettings(userId: string) {
+  const db = getAsyncDb();
+  const row = await db.get<Record<string, unknown>>(
+    'SELECT * FROM career_portfolios WHERE user_id = ?',
+    userId
+  );
 
   if (!row) {
-    const profile = getCareerProfile(userId);
+    const profile = await getCareerProfile(userId);
     const baseSlug = (profile.personalInfo.fullName || 'user')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
@@ -41,10 +42,15 @@ export function getPortfolioSettings(userId: string) {
     const slug = `${baseSlug || 'careerly'}-${userId.slice(0, 6)}`;
     const now = new Date().toISOString();
 
-    db.prepare(
+    await db.run(
       `INSERT INTO career_portfolios (user_id, slug, headline, is_public, visibility_json, updated_at)
-       VALUES (?, ?, ?, 0, ?, ?)`
-    ).run(userId, slug, '', JSON.stringify(DEFAULT_VISIBILITY), now);
+       VALUES (?, ?, ?, 0, ?, ?)`,
+      userId,
+      slug,
+      '',
+      JSON.stringify(DEFAULT_VISIBILITY),
+      now
+    );
 
     return {
       userId,
@@ -66,7 +72,7 @@ export function getPortfolioSettings(userId: string) {
   };
 }
 
-export function updatePortfolioSettings(
+export async function updatePortfolioSettings(
   userId: string,
   input: {
     slug?: string;
@@ -75,7 +81,7 @@ export function updatePortfolioSettings(
     visibility?: Partial<PortfolioVisibility>;
   }
 ) {
-  const current = getPortfolioSettings(userId);
+  const current = await getPortfolioSettings(userId);
   const cleanSlug = input.slug
     ? input.slug
         .toLowerCase()
@@ -88,13 +94,12 @@ export function updatePortfolioSettings(
     ...(input.visibility ?? {}),
   };
   const now = new Date().toISOString();
-  const db = getDb();
+  const db = getAsyncDb();
 
-  db.prepare(
+  await db.run(
     `UPDATE career_portfolios
      SET slug = ?, headline = ?, is_public = ?, visibility_json = ?, updated_at = ?
-     WHERE user_id = ?`
-  ).run(
+     WHERE user_id = ?`,
     cleanSlug || current.slug,
     input.headline !== undefined ? input.headline.trim() : current.headline,
     input.isPublic !== undefined ? (input.isPublic ? 1 : 0) : current.isPublic ? 1 : 0,
@@ -106,16 +111,17 @@ export function updatePortfolioSettings(
   return getPortfolioSettings(userId);
 }
 
-export function getPublicPortfolioBySlug(slug: string) {
-  const db = getDb();
-  const row = db
-    .prepare('SELECT * FROM career_portfolios WHERE slug = ? AND is_public = 1')
-    .get(slug) as Record<string, unknown> | undefined;
+export async function getPublicPortfolioBySlug(slug: string) {
+  const db = getAsyncDb();
+  const row = await db.get<Record<string, unknown>>(
+    'SELECT * FROM career_portfolios WHERE slug = ? AND is_public = 1',
+    slug
+  );
 
   if (!row) return null;
 
   const userId = String(row.user_id);
-  const profile = getCareerProfile(userId);
+  const profile = await getCareerProfile(userId);
   const vis = JSON.parse(String(row.visibility_json)) as PortfolioVisibility;
 
   // Strictly expose ONLY selected public showcase sections — never private applications, interviews, or analytics
@@ -229,11 +235,12 @@ export const OFFICIAL_LEARNING_RESOURCES: OfficialLearningResource[] = [
   },
 ];
 
-export function listLearningResourcesWithProgress(userId: string) {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM learning_resource_progress WHERE user_id = ?')
-    .all(userId) as Array<Record<string, unknown>>;
+export async function listLearningResourcesWithProgress(userId: string) {
+  const db = getAsyncDb();
+  const rows = await db.all<Record<string, unknown>>(
+    'SELECT * FROM learning_resource_progress WHERE user_id = ?',
+    userId
+  );
 
   const progressMap = new Map<string, { completed: boolean; evidenceNote: string }>();
   for (const r of rows) {
@@ -250,7 +257,7 @@ export function listLearningResourcesWithProgress(userId: string) {
   }));
 }
 
-export function toggleLearningResourceProgress(
+export async function toggleLearningResourceProgress(
   userId: string,
   resourceId: string,
   completed: boolean,
@@ -259,16 +266,15 @@ export function toggleLearningResourceProgress(
   const resource = OFFICIAL_LEARNING_RESOURCES.find((r) => r.id === resourceId);
   if (!resource) return null;
 
-  const db = getDb();
+  const db = getAsyncDb();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `INSERT INTO learning_resource_progress (id, user_id, resource_id, skill, title, url, provider, completed, evidence_note, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id, resource_id) DO UPDATE SET
        completed = excluded.completed,
        evidence_note = excluded.evidence_note,
-       updated_at = excluded.updated_at`
-  ).run(
+       updated_at = excluded.updated_at`,
     crypto.randomUUID(),
     userId,
     resource.id,
@@ -281,7 +287,7 @@ export function toggleLearningResourceProgress(
     now
   );
 
-  invalidateCareerSnapshot(userId, 'learning_resource_toggled');
+  await invalidateCareerSnapshotAsync(userId, 'learning_resource_toggled');
   return listLearningResourcesWithProgress(userId);
 }
 
@@ -289,11 +295,11 @@ export function toggleLearningResourceProgress(
 // Career Transition Planner (Feature G)
 // ==========================================
 
-export function createTransitionPlan(
+export async function createTransitionPlan(
   userId: string,
   input: { transitionType: string; currentRole: string; targetRole: string }
 ) {
-  const profile = getCareerProfile(userId);
+  const profile = await getCareerProfile(userId);
   const userSkills = collectUserSkillSet(profile);
   const targetBench = ROLE_SKILL_BENCHMARKS[input.targetRole] ?? [
     'SQL',
@@ -328,14 +334,13 @@ export function createTransitionPlan(
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  const db = getDb();
+  const db = getAsyncDb();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO transition_plans (
       id, user_id, transition_type, current_role, target_role,
       transferable_skills_json, missing_skills_json, recommended_projects_json, milestones_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     userId,
     input.transitionType,
@@ -348,15 +353,16 @@ export function createTransitionPlan(
     now
   );
 
-  invalidateCareerSnapshot(userId, 'transition_plan_created');
-  return listTransitionPlans(userId).find((p) => p.id === id)!;
+  await invalidateCareerSnapshotAsync(userId, 'transition_plan_created');
+  return (await listTransitionPlans(userId)).find((p) => p.id === id)!;
 }
 
-export function listTransitionPlans(userId: string) {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM transition_plans WHERE user_id = ? ORDER BY created_at DESC')
-    .all(userId) as Array<Record<string, unknown>>;
+export async function listTransitionPlans(userId: string) {
+  const db = getAsyncDb();
+  const rows = await db.all<Record<string, unknown>>(
+    'SELECT * FROM transition_plans WHERE user_id = ? ORDER BY created_at DESC',
+    userId
+  );
 
   return rows.map((r) => ({
     id: String(r.id),
@@ -372,12 +378,10 @@ export function listTransitionPlans(userId: string) {
   }));
 }
 
-export function deleteTransitionPlan(userId: string, planId: string): boolean {
-  const db = getDb();
-  const res = db
-    .prepare('DELETE FROM transition_plans WHERE id = ? AND user_id = ?')
-    .run(planId, userId);
-  if (res.changes > 0) invalidateCareerSnapshot(userId, 'transition_plan_deleted');
+export async function deleteTransitionPlan(userId: string, planId: string): Promise<boolean> {
+  const db = getAsyncDb();
+  const res = await db.run('DELETE FROM transition_plans WHERE id = ? AND user_id = ?', planId, userId);
+  if (res.changes > 0) await invalidateCareerSnapshotAsync(userId, 'transition_plan_deleted');
   return res.changes > 0;
 }
 

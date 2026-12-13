@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import { getCareerProfile } from './profileService.js';
 import { collectUserSkillSet } from './jobService.js';
 import { listResumeVersions } from './resumeImprovementService.js';
@@ -7,7 +7,7 @@ import { listLearningRoadmaps } from './roadmapService.js';
 import { listAssessmentAttempts } from './assessmentService.js';
 import { listInterviewQuestions, listMockInterviews } from './interviewService.js';
 import { searchDiscoveredJobs } from './jobDiscoveryService.js';
-import { invalidateCareerSnapshot } from './snapshotInvalidation.js';
+import { invalidateCareerSnapshotAsync } from './snapshotInvalidation.js';
 
 export type AnalyticsPeriod = '7d' | '30d' | '90d' | 'all' | 'custom';
 
@@ -33,7 +33,7 @@ function inRange(iso: string | null | undefined, startMs: number, endMs: number)
   return t >= startMs && t <= endMs;
 }
 
-export function recordApplicationOutcome(
+export async function recordApplicationOutcome(
   userId: string,
   input: {
     targetJobId: string;
@@ -43,85 +43,99 @@ export function recordApplicationOutcome(
     responseDays?: number | null;
   }
 ) {
-  const db = getDb();
-  const job = db
-    .prepare('SELECT id, status FROM target_jobs WHERE id = ? AND user_id = ?')
-    .get(input.targetJobId, userId) as { id: string; status: string } | undefined;
+  const db = getAsyncDb();
+  const job = await db.get<{ id: string; status: string }>(
+    'SELECT id, status FROM target_jobs WHERE id = ? AND user_id = ?',
+    input.targetJobId,
+    userId
+  );
   if (!job) return null;
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
 
-  db.prepare(
-    `INSERT INTO application_outcomes (id, user_id, target_job_id, outcome, rejection_reason, interview_feedback, response_days, recorded_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    id,
-    userId,
-    input.targetJobId,
-    input.outcome,
-    (input.rejectionReason ?? '').trim(),
-    (input.interviewFeedback ?? '').trim(),
-    input.responseDays ?? null,
-    now
-  );
-
-  if (job.status !== input.outcome) {
-    db.prepare('UPDATE target_jobs SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(
-      input.outcome,
-      now,
+  await db.transaction(async (tx) => {
+    await tx.run(
+      `INSERT INTO application_outcomes (id, user_id, target_job_id, outcome, rejection_reason, interview_feedback, response_days, recorded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      userId,
       input.targetJobId,
-      userId
+      input.outcome,
+      (input.rejectionReason ?? '').trim(),
+      (input.interviewFeedback ?? '').trim(),
+      input.responseDays ?? null,
+      now
     );
-    db.prepare(
-      `INSERT INTO application_status_history (id, user_id, target_job_id, from_status, to_status, changed_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(crypto.randomUUID(), userId, input.targetJobId, job.status, input.outcome, now);
-  }
 
-  invalidateCareerSnapshot(userId, 'application_outcome_recorded');
+    if (job.status !== input.outcome) {
+      await tx.run(
+        'UPDATE target_jobs SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+        input.outcome,
+        now,
+        input.targetJobId,
+        userId
+      );
+      await tx.run(
+        `INSERT INTO application_status_history (id, user_id, target_job_id, from_status, to_status, changed_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        crypto.randomUUID(),
+        userId,
+        input.targetJobId,
+        job.status,
+        input.outcome,
+        now
+      );
+    }
+  });
+
+  await invalidateCareerSnapshotAsync(userId, 'application_outcome_recorded');
   return { id, ...input, recordedAt: now };
 }
 
-export function getComprehensiveCareerAnalytics(
+export async function getComprehensiveCareerAnalytics(
   userId: string,
   period: AnalyticsPeriod = '30d',
   startDate?: string,
   endDate?: string
 ) {
-  const db = getDb();
+  const db = getAsyncDb();
   const { startMs, endMs } = resolvePeriodBounds(period, startDate, endDate);
-  const profile = getCareerProfile(userId);
+  const profile = await getCareerProfile(userId);
   const userSkills = collectUserSkillSet(profile);
 
-  const allTargetJobs = db
-    .prepare('SELECT * FROM target_jobs WHERE user_id = ? ORDER BY updated_at DESC')
-    .all(userId) as Array<Record<string, unknown>>;
+  const allTargetJobs = await db.all<Record<string, unknown>>(
+    'SELECT * FROM target_jobs WHERE user_id = ? ORDER BY updated_at DESC',
+    userId
+  );
 
   const periodJobs = allTargetJobs.filter((j) => inRange(String(j.created_at), startMs, endMs));
 
-  const statusHistory = db
-    .prepare('SELECT * FROM application_status_history WHERE user_id = ? ORDER BY changed_at ASC')
-    .all(userId) as Array<Record<string, unknown>>;
+  const statusHistory = await db.all<Record<string, unknown>>(
+    'SELECT * FROM application_status_history WHERE user_id = ? ORDER BY changed_at ASC',
+    userId
+  );
 
-  const outcomes = db
-    .prepare('SELECT * FROM application_outcomes WHERE user_id = ? ORDER BY recorded_at DESC')
-    .all(userId) as Array<Record<string, unknown>>;
+  const outcomes = await db.all<Record<string, unknown>>(
+    'SELECT * FROM application_outcomes WHERE user_id = ? ORDER BY recorded_at DESC',
+    userId
+  );
 
-  const activityRows = db
-    .prepare('SELECT action, created_at FROM job_activity_log WHERE user_id = ?')
-    .all(userId) as Array<{ action: string; created_at: string }>;
+  const activityRows = await db.all<{ action: string; created_at: string }>(
+    'SELECT action, created_at FROM job_activity_log WHERE user_id = ?',
+    userId
+  );
 
   const periodActivity = activityRows.filter((a) => inRange(a.created_at, startMs, endMs));
-  const { jobs: discoveredJobs } = searchDiscoveredJobs({ limit: 500, includeExpired: true });
+  const { jobs: discoveredJobs } = await searchDiscoveredJobs({ limit: 500, includeExpired: true });
 
-  const roadmaps = listLearningRoadmaps(userId);
-  const assessments = listAssessmentAttempts(userId).filter((a) =>
+  const roadmaps = await listLearningRoadmaps(userId);
+  const assessments = (await listAssessmentAttempts(userId)).filter((a) =>
     inRange(a.createdAt, startMs, endMs)
   );
-  const mocks = listMockInterviews(userId).filter((m) => inRange(m.createdAt, startMs, endMs));
-  const interviewQuestions = listInterviewQuestions(userId);
-  const resumeVersions = listResumeVersions(userId);
+  const mocks = (await listMockInterviews(userId)).filter((m) => inRange(m.createdAt, startMs, endMs));
+  const interviewQuestions = await listInterviewQuestions(userId);
+  const resumeVersions = await listResumeVersions(userId);
 
   // 1. Career Overview counts
   const jobsDiscovered = discoveredJobs.length;

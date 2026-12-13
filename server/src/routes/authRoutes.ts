@@ -86,10 +86,10 @@ authRouter.post('/login', authRateLimiter, async (req, res) => {
   }
 });
 
-authRouter.post('/logout', (req: AuthenticatedRequest, res) => {
+authRouter.post('/logout', async (req: AuthenticatedRequest, res) => {
   const token = extractSessionToken(req);
   if (token) {
-    deleteSessionByToken(token);
+    await deleteSessionByToken(token);
   }
   res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieOptions());
   res.json({ ok: true });
@@ -99,7 +99,7 @@ authRouter.get('/me', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ user: req.user });
 });
 
-authRouter.patch('/account', requireAuth, (req: AuthenticatedRequest, res) => {
+authRouter.patch('/account', requireAuth, async (req: AuthenticatedRequest, res) => {
   const schema = z.object({ fullName: z.string().min(1, 'Full name is required').max(120, 'Full name is too long') });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -108,7 +108,7 @@ authRouter.patch('/account', requireAuth, (req: AuthenticatedRequest, res) => {
   }
 
   try {
-    const user = updateAccountDetails(req.user!.id, parsed.data.fullName);
+    const user = await updateAccountDetails(req.user!.id, parsed.data.fullName);
     res.json({ user });
   } catch (err) {
     if (err instanceof AuthError) {

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/authMiddleware.js';
 import { getCareerProfile } from '../services/profileService.js';
-import { getActiveResume } from '../services/resumeService.js';
+import { getActiveResumeAsync } from '../services/resumeService.js';
 import { getCareerSnapshot } from '../services/careerSnapshotService.js';
 
 export const dashboardRouter = Router();
@@ -11,8 +11,8 @@ dashboardRouter.use(requireAuth);
 dashboardRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
   try {
     const userId = req.user!.id;
-    const profile = getCareerProfile(userId);
-    const activeResume = getActiveResume(userId);
+    const profile = await getCareerProfile(userId);
+    const activeResume = await getActiveResumeAsync(userId);
     const snapshot = await getCareerSnapshot(userId);
 
     const primaryAction = snapshot.recommendedNextActions[0] ?? null;

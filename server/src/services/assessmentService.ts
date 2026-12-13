@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import { ASSESSMENT_BANK, ASSESSMENT_CATEGORY_LABELS } from '../data/assessmentBank.js';
 import type {
   AssessmentAttempt,
@@ -10,7 +10,7 @@ import type {
 } from '../types/index.js';
 import { AiUnavailableError, generateStructuredAiJson, sanitizeUntrustedText } from './aiProviderService.js';
 import { getCareerProfile } from './profileService.js';
-import { invalidateCareerSnapshot } from './snapshotInvalidation.js';
+import { invalidateCareerSnapshotAsync } from './snapshotInvalidation.js';
 
 export function getAssessmentCategories() {
   return (Object.keys(ASSESSMENT_CATEGORY_LABELS) as AssessmentCategory[]).map((key) => ({
@@ -66,8 +66,8 @@ export async function generateDynamicAssessmentQuestions(
 }> {
   const count = Math.min(10, Math.max(3, input.count ?? 5));
   const categoryLabel = ASSESSMENT_CATEGORY_LABELS[input.category] || input.category;
-  const profile = getCareerProfile(userId);
-  const recentAttempts = listAssessmentAttempts(userId).slice(0, 3);
+  const profile = await getCareerProfile(userId);
+  const recentAttempts = (await listAssessmentAttempts(userId)).slice(0, 3);
   const weakTopics = Array.from(new Set(recentAttempts.flatMap((a) => a.weakTopics)));
 
   try {
@@ -133,7 +133,7 @@ export async function generateDynamicAssessmentQuestions(
   }
 }
 
-export function submitAssessmentAttempt(
+export async function submitAssessmentAttempt(
   userId: string,
   input: {
     category: AssessmentCategory;
@@ -143,7 +143,7 @@ export function submitAssessmentAttempt(
     answers: number[];
     timeTakenSeconds: number;
   }
-): AssessmentAttempt {
+): Promise<AssessmentAttempt> {
   const questions: AssessmentQuestion[] =
     input.questions && input.questions.length > 0
       ? input.questions
@@ -183,14 +183,13 @@ export function submitAssessmentAttempt(
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  const db = getDb();
+  const db = getAsyncDb();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO assessment_attempts (
       id, user_id, category, difficulty, total_questions, correct_count, accuracy,
       time_taken_seconds, questions_json, answers_json, weak_topics_json, recommendations_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     userId,
     input.category,
@@ -206,7 +205,7 @@ export function submitAssessmentAttempt(
     now
   );
 
-  invalidateCareerSnapshot(userId, 'assessment_submitted');
+  await invalidateCareerSnapshotAsync(userId, 'assessment_submitted');
 
   return {
     id,
@@ -225,11 +224,9 @@ export function submitAssessmentAttempt(
   };
 }
 
-export function listAssessmentAttempts(userId: string): AssessmentAttempt[] {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM assessment_attempts WHERE user_id = ? ORDER BY created_at DESC')
-    .all(userId) as Array<{
+export async function listAssessmentAttempts(userId: string): Promise<AssessmentAttempt[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<{
     id: string;
     user_id: string;
     category: string;
@@ -243,7 +240,7 @@ export function listAssessmentAttempts(userId: string): AssessmentAttempt[] {
     weak_topics_json: string;
     recommendations_json: string;
     created_at: string;
-  }>;
+  }>('SELECT * FROM assessment_attempts WHERE user_id = ? ORDER BY created_at DESC', userId);
 
   return rows.map((r) => ({
     id: r.id,
@@ -262,23 +259,30 @@ export function listAssessmentAttempts(userId: string): AssessmentAttempt[] {
   }));
 }
 
-export function toggleBookmarkAssessmentQuestion(
+export async function toggleBookmarkAssessmentQuestion(
   userId: string,
   questionId: string,
   bookmarked: boolean,
   questionSnapshot?: AssessmentQuestion
-): boolean {
-  const db = getDb();
+): Promise<boolean> {
+  const db = getAsyncDb();
   if (bookmarked) {
     const q = questionSnapshot ?? ASSESSMENT_BANK.find((item) => item.id === questionId);
     if (!q) return false;
-    db.prepare(
+    await db.run(
       `INSERT OR IGNORE INTO bookmarked_assessment_questions (id, user_id, question_id, category, question_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(crypto.randomUUID(), userId, q.id, q.category, JSON.stringify(q), new Date().toISOString());
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      crypto.randomUUID(),
+      userId,
+      q.id,
+      q.category,
+      JSON.stringify(q),
+      new Date().toISOString()
+    );
     return true;
   } else {
-    db.prepare('DELETE FROM bookmarked_assessment_questions WHERE user_id = ? AND question_id = ?').run(
+    await db.run(
+      'DELETE FROM bookmarked_assessment_questions WHERE user_id = ? AND question_id = ?',
       userId,
       questionId
     );
@@ -286,10 +290,11 @@ export function toggleBookmarkAssessmentQuestion(
   }
 }
 
-export function listBookmarkedAssessmentQuestions(userId: string): AssessmentQuestion[] {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT question_json FROM bookmarked_assessment_questions WHERE user_id = ? ORDER BY created_at DESC')
-    .all(userId) as Array<{ question_json: string }>;
+export async function listBookmarkedAssessmentQuestions(userId: string): Promise<AssessmentQuestion[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<{ question_json: string }>(
+    'SELECT question_json FROM bookmarked_assessment_questions WHERE user_id = ? ORDER BY created_at DESC',
+    userId
+  );
   return rows.map((r) => JSON.parse(r.question_json) as AssessmentQuestion);
 }

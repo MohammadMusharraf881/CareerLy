@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import type {
   CareerProfileData,
   ResumeChangeEntry,
@@ -12,7 +12,7 @@ import type {
 import { getCareerProfile } from './profileService.js';
 import { getTargetJob } from './jobService.js';
 import { generateStructuredAiJson, sanitizeUntrustedText } from './aiProviderService.js';
-import { invalidateCareerSnapshot } from './snapshotInvalidation.js';
+import { invalidateCareerSnapshotAsync } from './snapshotInvalidation.js';
 
 const WEAK_STARTER_REGEX = /^(?:worked on|helped with|responsible for|assisted in|assisted with|did|made|handled|involved in)\b/i;
 
@@ -285,9 +285,9 @@ export async function createResumeVersion(
   userId: string,
   input: { targetJobId?: string | null; versionName?: string }
 ): Promise<ResumeVersion> {
-  const db = getDb();
-  const profile = getCareerProfile(userId);
-  const job = input.targetJobId ? getTargetJob(userId, input.targetJobId) : null;
+  const db = getAsyncDb();
+  const profile = await getCareerProfile(userId);
+  const job = input.targetJobId ? await getTargetJob(userId, input.targetJobId) : null;
 
   const baseProfile: CareerProfileData = {
     careerStage: profile.careerStage,
@@ -344,13 +344,12 @@ export async function createResumeVersion(
     },
   ];
 
-  db.prepare(
+  await db.run(
     `INSERT INTO resume_versions (
       id, user_id, target_job_id, version_name, base_profile_json, updated_profile_json,
       suggestions_json, missing_keywords_json, weak_bullet_count, sections_needing_work_json,
       change_history_json, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     userId,
     job?.id ?? null,
@@ -366,21 +365,13 @@ export async function createResumeVersion(
     now
   );
 
-  invalidateCareerSnapshot(userId, 'resume_version_created');
-  return getResumeVersion(userId, id)!;
+  await invalidateCareerSnapshotAsync(userId, 'resume_version_created');
+  return (await getResumeVersion(userId, id))!;
 }
 
-export function listResumeVersions(userId: string): ResumeVersion[] {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT rv.*, tj.title as job_title
-       FROM resume_versions rv
-       LEFT JOIN target_jobs tj ON tj.id = rv.target_job_id
-       WHERE rv.user_id = ?
-       ORDER BY rv.updated_at DESC`
-    )
-    .all(userId) as Array<{
+export async function listResumeVersions(userId: string): Promise<ResumeVersion[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<{
     id: string;
     user_id: string;
     target_job_id: string | null;
@@ -395,51 +386,59 @@ export function listResumeVersions(userId: string): ResumeVersion[] {
     created_at: string;
     updated_at: string;
     job_title: string | null;
-  }>;
+  }>(
+    `SELECT rv.*, tj.title as job_title
+     FROM resume_versions rv
+     LEFT JOIN target_jobs tj ON tj.id = rv.target_job_id
+     WHERE rv.user_id = ?
+     ORDER BY rv.updated_at DESC`,
+    userId
+  );
 
   return rows.map((r) => mapVersionRow(r, r.job_title ?? undefined));
 }
 
-export function getResumeVersion(userId: string, versionId: string): ResumeVersion | null {
-  const db = getDb();
-  const row = db
-    .prepare(
-      `SELECT rv.*, tj.title as job_title
-       FROM resume_versions rv
-       LEFT JOIN target_jobs tj ON tj.id = rv.target_job_id
-       WHERE rv.id = ? AND rv.user_id = ?`
-    )
-    .get(versionId, userId) as
-    | {
-        id: string;
-        user_id: string;
-        target_job_id: string | null;
-        version_name: string;
-        base_profile_json: string;
-        updated_profile_json: string;
-        suggestions_json: string;
-        missing_keywords_json: string;
-        weak_bullet_count: number;
-        sections_needing_work_json: string;
-        change_history_json: string;
-        created_at: string;
-        updated_at: string;
-        job_title: string | null;
-      }
-    | undefined;
+export async function getResumeVersion(
+  userId: string,
+  versionId: string
+): Promise<ResumeVersion | null> {
+  const db = getAsyncDb();
+  const row = await db.get<{
+    id: string;
+    user_id: string;
+    target_job_id: string | null;
+    version_name: string;
+    base_profile_json: string;
+    updated_profile_json: string;
+    suggestions_json: string;
+    missing_keywords_json: string;
+    weak_bullet_count: number;
+    sections_needing_work_json: string;
+    change_history_json: string;
+    created_at: string;
+    updated_at: string;
+    job_title: string | null;
+  }>(
+    `SELECT rv.*, tj.title as job_title
+     FROM resume_versions rv
+     LEFT JOIN target_jobs tj ON tj.id = rv.target_job_id
+     WHERE rv.id = ? AND rv.user_id = ?`,
+    versionId,
+    userId
+  );
 
   if (!row) return null;
   return mapVersionRow(row, row.job_title ?? undefined);
 }
 
-export function applySuggestionAction(
+export async function applySuggestionAction(
   userId: string,
   versionId: string,
   suggestionId: string,
   status: SuggestionStatus,
   editedText?: string
-): ResumeVersion | null {
-  const version = getResumeVersion(userId, versionId);
+): Promise<ResumeVersion | null> {
+  const version = await getResumeVersion(userId, versionId);
   if (!version) return null;
 
   const suggestion = version.suggestions.find((s) => s.id === suggestionId);
@@ -492,12 +491,11 @@ export function applySuggestionAction(
   };
 
   const newHistory = [historyEntry, ...version.changeHistory];
-  const db = getDb();
-  db.prepare(
+  const db = getAsyncDb();
+  await db.run(
     `UPDATE resume_versions
      SET updated_profile_json = ?, suggestions_json = ?, change_history_json = ?, updated_at = ?
-     WHERE id = ? AND user_id = ?`
-  ).run(
+     WHERE id = ? AND user_id = ?`,
     JSON.stringify(updated),
     JSON.stringify(version.suggestions),
     JSON.stringify(newHistory),
@@ -506,16 +504,18 @@ export function applySuggestionAction(
     userId
   );
 
-  invalidateCareerSnapshot(userId, 'resume_version_updated');
+  await invalidateCareerSnapshotAsync(userId, 'resume_version_updated');
   return getResumeVersion(userId, versionId);
 }
 
-export function deleteResumeVersion(userId: string, versionId: string): boolean {
-  const db = getDb();
-  const res = db
-    .prepare('DELETE FROM resume_versions WHERE id = ? AND user_id = ?')
-    .run(versionId, userId);
-  if (res.changes > 0) invalidateCareerSnapshot(userId, 'resume_version_deleted');
+export async function deleteResumeVersion(userId: string, versionId: string): Promise<boolean> {
+  const db = getAsyncDb();
+  const res = await db.run(
+    'DELETE FROM resume_versions WHERE id = ? AND user_id = ?',
+    versionId,
+    userId
+  );
+  if (res.changes > 0) await invalidateCareerSnapshotAsync(userId, 'resume_version_deleted');
   return res.changes > 0;
 }
 

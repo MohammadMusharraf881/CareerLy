@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import type {
   AssessmentAttempt,
   CareerProfileData,
@@ -51,9 +51,9 @@ function extractMentionedSkills(text: string): Array<{ key: string; display: str
   return found;
 }
 
-function collectEvidenceFromAuthoritativeSources(userId: string): DerivedEvidence[] {
-  const db = getDb();
-  const profile = getCareerProfile(userId);
+async function collectEvidenceFromAuthoritativeSources(userId: string): Promise<DerivedEvidence[]> {
+  const db = getAsyncDb();
+  const profile = await getCareerProfile(userId);
   const items = new Map<string, DerivedEvidence>();
 
   const put = (item: DerivedEvidence) => {
@@ -94,18 +94,20 @@ function collectEvidenceFromAuthoritativeSources(userId: string): DerivedEvidenc
   }
 
   // 2. Active resume extraction skills (claimed from resume)
-  const activeResume = db
-    .prepare(
-      `SELECT r.id, r.original_filename, r.upload_date, re.extracted_json
-       FROM resumes r
-       JOIN resume_extractions re ON re.resume_id = r.id
-       WHERE r.user_id = ? AND r.is_active = 1
-       ORDER BY r.upload_date DESC
-       LIMIT 1`
-    )
-    .get(userId) as
-    | { id: string; original_filename: string; upload_date: string; extracted_json: string }
-    | undefined;
+  const activeResume = await db.get<{
+    id: string;
+    original_filename: string;
+    upload_date: string;
+    extracted_json: string;
+  }>(
+    `SELECT r.id, r.original_filename, r.upload_date, re.extracted_json
+     FROM resumes r
+     JOIN resume_extractions re ON re.resume_id = r.id
+     WHERE r.user_id = ? AND r.is_active = 1
+     ORDER BY r.upload_date DESC
+     LIMIT 1`,
+    userId
+  );
 
   if (activeResume) {
     try {
@@ -192,9 +194,10 @@ function collectEvidenceFromAuthoritativeSources(userId: string): DerivedEvidenc
   }
 
   // 4. Online assessment attempts (topic-granular + category fallback)
-  const attemptRows = db
-    .prepare('SELECT * FROM assessment_attempts WHERE user_id = ? ORDER BY created_at DESC')
-    .all(userId) as Array<Record<string, unknown>>;
+  const attemptRows = await db.all<Record<string, unknown>>(
+    'SELECT * FROM assessment_attempts WHERE user_id = ? ORDER BY created_at DESC',
+    userId
+  );
 
   for (const row of attemptRows) {
     const attempt: AssessmentAttempt = {
@@ -264,9 +267,10 @@ function collectEvidenceFromAuthoritativeSources(userId: string): DerivedEvidenc
   }
 
   // 5. Mock interviews & standalone interview practice evaluations
-  const mockRows = db
-    .prepare("SELECT * FROM mock_interviews WHERE user_id = ? AND status = 'completed'")
-    .all(userId) as Array<Record<string, unknown>>;
+  const mockRows = await db.all<Record<string, unknown>>(
+    "SELECT * FROM mock_interviews WHERE user_id = ? AND status = 'completed'",
+    userId
+  );
 
   for (const row of mockRows) {
     const mock: MockInterviewSession = {
@@ -310,20 +314,19 @@ function collectEvidenceFromAuthoritativeSources(userId: string): DerivedEvidenc
     }
   }
 
-  const practiceRows = db
-    .prepare(
-      `SELECT iph.id, iph.user_answer, iph.evaluation_json, iph.created_at, iq.question
-       FROM interview_practice_history iph
-       JOIN interview_questions iq ON iq.id = iph.question_id
-       WHERE iph.user_id = ?`
-    )
-    .all(userId) as Array<{
+  const practiceRows = await db.all<{
     id: string;
     user_answer: string;
     evaluation_json: string;
     created_at: string;
     question: string;
-  }>;
+  }>(
+    `SELECT iph.id, iph.user_answer, iph.evaluation_json, iph.created_at, iq.question
+     FROM interview_practice_history iph
+     JOIN interview_questions iq ON iq.id = iph.question_id
+     WHERE iph.user_id = ?`,
+    userId
+  );
 
   for (const pr of practiceRows) {
     try {
@@ -349,9 +352,12 @@ function collectEvidenceFromAuthoritativeSources(userId: string): DerivedEvidenc
   }
 
   // 6. Learning completion (explicitly marked learning_in_progress — NOT proficiency proof)
-  const roadmapRows = db
-    .prepare('SELECT id, title, weeks_json, updated_at FROM learning_roadmaps WHERE user_id = ?')
-    .all(userId) as Array<{ id: string; title: string; weeks_json: string; updated_at: string }>;
+  const roadmapRows = await db.all<{
+    id: string;
+    title: string;
+    weeks_json: string;
+    updated_at: string;
+  }>('SELECT id, title, weeks_json, updated_at FROM learning_roadmaps WHERE user_id = ?', userId);
 
   for (const rm of roadmapRows) {
     try {
@@ -380,17 +386,16 @@ function collectEvidenceFromAuthoritativeSources(userId: string): DerivedEvidenc
     }
   }
 
-  const resourceRows = db
-    .prepare(
-      'SELECT resource_id, skill, title, provider, updated_at FROM learning_resource_progress WHERE user_id = ? AND completed = 1'
-    )
-    .all(userId) as Array<{
+  const resourceRows = await db.all<{
     resource_id: string;
     skill: string;
     title: string;
     provider: string;
     updated_at: string;
-  }>;
+  }>(
+    'SELECT resource_id, skill, title, provider, updated_at FROM learning_resource_progress WHERE user_id = ? AND completed = 1',
+    userId
+  );
 
   for (const res of resourceRows) {
     const display = res.skill.trim();
@@ -416,9 +421,9 @@ function collectEvidenceFromAuthoritativeSources(userId: string): DerivedEvidenc
  * Idempotently synchronizes skill_evidence rows from authoritative domain records.
  * Re-running produces identical rows without duplicates and cleans up deleted sources.
  */
-export function syncUserSkillEvidence(userId: string): SkillEvidenceRecord[] {
-  const db = getDb();
-  const desired = collectEvidenceFromAuthoritativeSources(userId);
+export async function syncUserSkillEvidence(userId: string): Promise<SkillEvidenceRecord[]> {
+  const db = getAsyncDb();
+  const desired = await collectEvidenceFromAuthoritativeSources(userId);
   const now = new Date().toISOString();
   const desiredKeys = new Set(
     desired.map(
@@ -426,44 +431,38 @@ export function syncUserSkillEvidence(userId: string): SkillEvidenceRecord[] {
     )
   );
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const existingRows = db
-      .prepare(
-        'SELECT id, normalized_skill, evidence_type, source_module, source_record_id FROM skill_evidence WHERE user_id = ?'
-      )
-      .all(userId) as Array<{
+  await db.transaction(async (tx) => {
+    const existingRows = await tx.all<{
       id: string;
       normalized_skill: string;
       evidence_type: string;
       source_module: string;
       source_record_id: string;
-    }>;
+    }>(
+      'SELECT id, normalized_skill, evidence_type, source_module, source_record_id FROM skill_evidence WHERE user_id = ?',
+      userId
+    );
 
-    const deleteStmt = db.prepare('DELETE FROM skill_evidence WHERE id = ? AND user_id = ?');
     for (const row of existingRows) {
       const key = `${row.normalized_skill}::${row.evidence_type}::${row.source_module}::${row.source_record_id}`;
       if (!desiredKeys.has(key)) {
-        deleteStmt.run(row.id, userId);
+        await tx.run('DELETE FROM skill_evidence WHERE id = ? AND user_id = ?', row.id, userId);
       }
     }
 
-    const upsertStmt = db.prepare(
-      `INSERT INTO skill_evidence (
-        id, user_id, normalized_skill, display_name, evidence_type, source_module, source_record_id,
-        evidence_details, numeric_score, verification_level, observed_at, synced_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(user_id, normalized_skill, evidence_type, source_module, source_record_id) DO UPDATE SET
-        display_name = excluded.display_name,
-        evidence_details = excluded.evidence_details,
-        numeric_score = excluded.numeric_score,
-        verification_level = excluded.verification_level,
-        observed_at = excluded.observed_at,
-        synced_at = excluded.synced_at`
-    );
-
     for (const item of desired) {
-      upsertStmt.run(
+      await tx.run(
+        `INSERT INTO skill_evidence (
+          id, user_id, normalized_skill, display_name, evidence_type, source_module, source_record_id,
+          evidence_details, numeric_score, verification_level, observed_at, synced_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, normalized_skill, evidence_type, source_module, source_record_id) DO UPDATE SET
+          display_name = excluded.display_name,
+          evidence_details = excluded.evidence_details,
+          numeric_score = excluded.numeric_score,
+          verification_level = excluded.verification_level,
+          observed_at = excluded.observed_at,
+          synced_at = excluded.synced_at`,
         crypto.randomUUID(),
         userId,
         item.normalizedSkill,
@@ -478,23 +477,17 @@ export function syncUserSkillEvidence(userId: string): SkillEvidenceRecord[] {
         now
       );
     }
-
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 
   return listUserSkillEvidence(userId);
 }
 
-export function listUserSkillEvidence(userId: string): SkillEvidenceRecord[] {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      'SELECT * FROM skill_evidence WHERE user_id = ? ORDER BY normalized_skill ASC, observed_at DESC'
-    )
-    .all(userId) as Array<Record<string, unknown>>;
+export async function listUserSkillEvidence(userId: string): Promise<SkillEvidenceRecord[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<Record<string, unknown>>(
+    'SELECT * FROM skill_evidence WHERE user_id = ? ORDER BY normalized_skill ASC, observed_at DESC',
+    userId
+  );
 
   return rows.map((r) => ({
     id: String(r.id),

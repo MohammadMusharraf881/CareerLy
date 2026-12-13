@@ -20,9 +20,13 @@ prepRouter.get('/dashboard', async (req: AuthenticatedRequest, res, next) => {
   }
 });
 
-prepRouter.get('/assistant', (req: AuthenticatedRequest, res) => {
-  const messages = listAssistantMessages(req.user!.id);
-  res.json({ messages });
+prepRouter.get('/assistant', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const messages = await listAssistantMessages(req.user!.id);
+    res.json({ messages });
+  } catch (err) {
+    next(err);
+  }
 });
 
 prepRouter.post('/assistant', async (req: AuthenticatedRequest, res) => {
@@ -38,7 +42,11 @@ prepRouter.post('/assistant', async (req: AuthenticatedRequest, res) => {
   res.status(201).json({ messages: added });
 });
 
-prepRouter.delete('/assistant', (req: AuthenticatedRequest, res) => {
-  clearAssistantMessages(req.user!.id);
-  res.json({ ok: true });
+prepRouter.delete('/assistant', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    await clearAssistantMessages(req.user!.id);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
 });

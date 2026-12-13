@@ -1,18 +1,22 @@
 import { closeDb, initDatabase } from './db/database.js';
+import { assertProductionDbConfig, closeAsyncDb } from './db/dbAdapter.js';
 import { createApp } from './app.js';
 
 const PORT = Number(process.env.PORT || 4000);
-
-initDatabase();
+const dbMode = assertProductionDbConfig();
+if (dbMode === 'sqlite') {
+  initDatabase();
+}
 const app = createApp();
 
 const server = app.listen(PORT, () => {
-  console.log(`Careerly API server listening on http://localhost:${PORT}`);
+  console.log(`Careerly API server listening on http://localhost:${PORT} (db: ${dbMode})`);
 });
 
 function shutdown(signal: string) {
   console.log(`Received ${signal}, shutting down Careerly server...`);
-  server.close(() => {
+  server.close(async () => {
+    await closeAsyncDb();
     closeDb();
     process.exit(0);
   });

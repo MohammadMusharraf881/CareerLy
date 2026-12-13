@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import type {
   CareerProfileData,
   ExtractedJobRequirements,
@@ -14,7 +14,7 @@ import {
   evaluateUnifiedJobMatch,
 } from './jobMatchingCore.js';
 import { KNOWN_TECH_SKILLS } from './skillNormalization.js';
-import { invalidateCareerSnapshot } from './snapshotInvalidation.js';
+import { invalidateCareerSnapshotAsync } from './snapshotInvalidation.js';
 import type { JobPreferences, WorkArrangement } from '../types/index.js';
 
 const EMPTY_PREFS: JobPreferences = {
@@ -171,19 +171,18 @@ function mapJobRow(
   };
 }
 
-export function createTargetJob(
+export async function createTargetJob(
   userId: string,
   input: { title: string; company?: string; location?: string; description: string }
-): TargetJob {
-  const db = getDb();
+): Promise<TargetJob> {
+  const db = getAsyncDb();
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const extractedRequirements = extractJobRequirements(input.description);
 
-  db.prepare(
+  await db.run(
     `INSERT INTO target_jobs (id, user_id, title, company, location, description, extracted_requirements_json, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'saved', ?, ?)`
-  ).run(
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'saved', ?, ?)`,
     id,
     userId,
     input.title.trim(),
@@ -195,31 +194,24 @@ export function createTargetJob(
     now
   );
 
-  db.prepare(
+  await db.run(
     `INSERT INTO application_status_history (id, user_id, target_job_id, from_status, to_status, changed_at)
-     VALUES (?, ?, ?, NULL, 'saved', ?)`
-  ).run(crypto.randomUUID(), userId, id, now);
+     VALUES (?, ?, ?, NULL, 'saved', ?)`,
+    crypto.randomUUID(),
+    userId,
+    id,
+    now
+  );
 
-  invalidateCareerSnapshot(userId, 'target_job_created');
-  return getTargetJob(userId, id)!;
+  await invalidateCareerSnapshotAsync(userId, 'target_job_created');
+  return (await getTargetJob(userId, id))!;
 }
 
-export function listTargetJobs(userId: string): TargetJob[] {
-  const db = getDb();
-  const profile = getCareerProfile(userId);
-  const preferences = getJobPreferences(userId);
-  const rows = db
-    .prepare(
-      `SELECT tj.*, dj.work_arrangement AS disc_work_arrangement,
-              dj.experience_level AS disc_experience_level,
-              dj.education_requirements AS disc_education_requirements,
-              dj.location AS disc_location
-       FROM target_jobs tj
-       LEFT JOIN discovered_jobs dj ON dj.id = tj.discovered_job_id
-       WHERE tj.user_id = ?
-       ORDER BY tj.updated_at DESC`
-    )
-    .all(userId) as Array<{
+export async function listTargetJobs(userId: string): Promise<TargetJob[]> {
+  const db = getAsyncDb();
+  const profile = await getCareerProfile(userId);
+  const preferences = await getJobPreferences(userId);
+  const rows = await db.all<{
     id: string;
     user_id: string;
     title: string;
@@ -235,77 +227,98 @@ export function listTargetJobs(userId: string): TargetJob[] {
     disc_experience_level?: string | null;
     disc_education_requirements?: string | null;
     disc_location?: string | null;
-  }>;
+  }>(
+    `SELECT tj.*, dj.work_arrangement AS disc_work_arrangement,
+            dj.experience_level AS disc_experience_level,
+            dj.education_requirements AS disc_education_requirements,
+            dj.location AS disc_location
+     FROM target_jobs tj
+     LEFT JOIN discovered_jobs dj ON dj.id = tj.discovered_job_id
+     WHERE tj.user_id = ?
+     ORDER BY tj.updated_at DESC`,
+    userId
+  );
 
   return rows.map((r) => mapJobRow(r, profile, preferences));
 }
 
-export function getTargetJob(userId: string, jobId: string): TargetJob | null {
-  const db = getDb();
-  const row = db
-    .prepare(
-      `SELECT tj.*, dj.work_arrangement AS disc_work_arrangement,
-              dj.experience_level AS disc_experience_level,
-              dj.education_requirements AS disc_education_requirements,
-              dj.location AS disc_location
-       FROM target_jobs tj
-       LEFT JOIN discovered_jobs dj ON dj.id = tj.discovered_job_id
-       WHERE tj.id = ? AND tj.user_id = ?`
-    )
-    .get(jobId, userId) as
-    | {
-        id: string;
-        user_id: string;
-        title: string;
-        company: string;
-        location: string;
-        description: string;
-        extracted_requirements_json: string;
-        status: string;
-        discovered_job_id?: string | null;
-        created_at: string;
-        updated_at: string;
-        disc_work_arrangement?: string | null;
-        disc_experience_level?: string | null;
-        disc_education_requirements?: string | null;
-        disc_location?: string | null;
-      }
-    | undefined;
+export async function getTargetJob(userId: string, jobId: string): Promise<TargetJob | null> {
+  const db = getAsyncDb();
+  const row = await db.get<{
+    id: string;
+    user_id: string;
+    title: string;
+    company: string;
+    location: string;
+    description: string;
+    extracted_requirements_json: string;
+    status: string;
+    discovered_job_id?: string | null;
+    created_at: string;
+    updated_at: string;
+    disc_work_arrangement?: string | null;
+    disc_experience_level?: string | null;
+    disc_education_requirements?: string | null;
+    disc_location?: string | null;
+  }>(
+    `SELECT tj.*, dj.work_arrangement AS disc_work_arrangement,
+            dj.experience_level AS disc_experience_level,
+            dj.education_requirements AS disc_education_requirements,
+            dj.location AS disc_location
+     FROM target_jobs tj
+     LEFT JOIN discovered_jobs dj ON dj.id = tj.discovered_job_id
+     WHERE tj.id = ? AND tj.user_id = ?`,
+    jobId,
+    userId
+  );
   if (!row) return null;
-  const profile = getCareerProfile(userId);
-  const preferences = getJobPreferences(userId);
+  const profile = await getCareerProfile(userId);
+  const preferences = await getJobPreferences(userId);
   return mapJobRow(row, profile, preferences);
 }
 
-export function updateTargetJobStatus(userId: string, jobId: string, status: JobStatus): TargetJob | null {
-  const db = getDb();
-  const prev = db
-    .prepare('SELECT status FROM target_jobs WHERE id = ? AND user_id = ?')
-    .get(jobId, userId) as { status: string } | undefined;
+export async function updateTargetJobStatus(
+  userId: string,
+  jobId: string,
+  status: JobStatus
+): Promise<TargetJob | null> {
+  const db = getAsyncDb();
+  const prev = await db.get<{ status: string }>(
+    'SELECT status FROM target_jobs WHERE id = ? AND user_id = ?',
+    jobId,
+    userId
+  );
   if (!prev) return null;
 
   const now = new Date().toISOString();
-  db.prepare('UPDATE target_jobs SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(
+  await db.run(
+    'UPDATE target_jobs SET status = ?, updated_at = ? WHERE id = ? AND user_id = ?',
     status,
     now,
     jobId,
     userId
   );
   if (prev.status !== status) {
-    db.prepare(
+    await db.run(
       `INSERT INTO application_status_history (id, user_id, target_job_id, from_status, to_status, changed_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(crypto.randomUUID(), userId, jobId, prev.status, status, now);
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      crypto.randomUUID(),
+      userId,
+      jobId,
+      prev.status,
+      status,
+      now
+    );
   }
-  invalidateCareerSnapshot(userId, 'target_job_status_updated');
+  await invalidateCareerSnapshotAsync(userId, 'target_job_status_updated');
   return getTargetJob(userId, jobId);
 }
 
-export function deleteTargetJob(userId: string, jobId: string): boolean {
-  const db = getDb();
-  const res = db.prepare('DELETE FROM target_jobs WHERE id = ? AND user_id = ?').run(jobId, userId);
+export async function deleteTargetJob(userId: string, jobId: string): Promise<boolean> {
+  const db = getAsyncDb();
+  const res = await db.run('DELETE FROM target_jobs WHERE id = ? AND user_id = ?', jobId, userId);
   if (res.changes > 0) {
-    invalidateCareerSnapshot(userId, 'target_job_deleted');
+    await invalidateCareerSnapshotAsync(userId, 'target_job_deleted');
   }
   return res.changes > 0;
 }

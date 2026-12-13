@@ -25,7 +25,7 @@ export interface AuthenticatedRequest extends Request {
   sessionToken?: string;
 }
 
-export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+export async function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
   const token = extractSessionToken(req);
 
   if (!token) {
@@ -33,14 +33,18 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     return;
   }
 
-  const user = getUserBySessionToken(token);
-  if (!user) {
-    res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieOptions());
-    res.status(401).json({ error: 'Your session has expired or is invalid. Please log in again.' });
-    return;
-  }
+  try {
+    const user = await getUserBySessionToken(token);
+    if (!user) {
+      res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieOptions());
+      res.status(401).json({ error: 'Your session has expired or is invalid. Please log in again.' });
+      return;
+    }
 
-  req.user = user;
-  req.sessionToken = token;
-  next();
+    req.user = user;
+    req.sessionToken = token;
+    next();
+  } catch (err) {
+    next(err);
+  }
 }

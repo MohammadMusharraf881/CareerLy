@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import type {
   LearningRoadmap,
   RoadmapTask,
@@ -9,7 +9,7 @@ import type {
 } from '../types/index.js';
 import { getCareerProfile } from './profileService.js';
 import { collectUserSkillSet, getTargetJob } from './jobService.js';
-import { invalidateCareerSnapshot } from './snapshotInvalidation.js';
+import { invalidateCareerSnapshotAsync } from './snapshotInvalidation.js';
 import { getCareerSnapshot } from './careerSnapshotService.js';
 import { normalizeSkillKey } from './skillNormalization.js';
 
@@ -99,9 +99,9 @@ export async function generateLearningRoadmap(
   }
 ): Promise<LearningRoadmap> {
   const snapshot = await getCareerSnapshot(userId);
-  const profile = getCareerProfile(userId);
+  const profile = await getCareerProfile(userId);
   const userSkills = collectUserSkillSet(profile);
-  const job = input.targetJobId ? getTargetJob(userId, input.targetJobId) : null;
+  const job = input.targetJobId ? await getTargetJob(userId, input.targetJobId) : null;
   const skillsByNorm = new Map(snapshot.skillsOverview.map((s) => [s.normalizedSkill, s]));
 
   const seenNorm = new Set<string>();
@@ -236,12 +236,11 @@ export async function generateLearningRoadmap(
     input.title?.trim() ||
     (job ? `${job.title} Preparation Roadmap` : 'Personalized Skill Development Roadmap');
 
-  const db = getDb();
-  db.prepare(
+  const db = getAsyncDb();
+  await db.run(
     `INSERT INTO learning_roadmaps (
       id, user_id, target_job_id, title, target_date, hours_per_week, skill_gaps_json, weeks_json, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     userId,
     job?.id ?? null,
@@ -254,15 +253,13 @@ export async function generateLearningRoadmap(
     now
   );
 
-  invalidateCareerSnapshot(userId, 'roadmap_created');
-  return getLearningRoadmap(userId, id)!;
+  await invalidateCareerSnapshotAsync(userId, 'roadmap_created');
+  return (await getLearningRoadmap(userId, id))!;
 }
 
-export function listLearningRoadmaps(userId: string): LearningRoadmap[] {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM learning_roadmaps WHERE user_id = ? ORDER BY updated_at DESC')
-    .all(userId) as Array<{
+export async function listLearningRoadmaps(userId: string): Promise<LearningRoadmap[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<{
     id: string;
     user_id: string;
     target_job_id: string | null;
@@ -273,38 +270,37 @@ export function listLearningRoadmaps(userId: string): LearningRoadmap[] {
     weeks_json: string;
     created_at: string;
     updated_at: string;
-  }>;
+  }>('SELECT * FROM learning_roadmaps WHERE user_id = ? ORDER BY updated_at DESC', userId);
   return rows.map(mapRoadmapRow);
 }
 
-export function getLearningRoadmap(userId: string, roadmapId: string): LearningRoadmap | null {
-  const db = getDb();
-  const row = db
-    .prepare('SELECT * FROM learning_roadmaps WHERE id = ? AND user_id = ?')
-    .get(roadmapId, userId) as
-    | {
-        id: string;
-        user_id: string;
-        target_job_id: string | null;
-        title: string;
-        target_date: string;
-        hours_per_week: number;
-        skill_gaps_json: string;
-        weeks_json: string;
-        created_at: string;
-        updated_at: string;
-      }
-    | undefined;
+export async function getLearningRoadmap(
+  userId: string,
+  roadmapId: string
+): Promise<LearningRoadmap | null> {
+  const db = getAsyncDb();
+  const row = await db.get<{
+    id: string;
+    user_id: string;
+    target_job_id: string | null;
+    title: string;
+    target_date: string;
+    hours_per_week: number;
+    skill_gaps_json: string;
+    weeks_json: string;
+    created_at: string;
+    updated_at: string;
+  }>('SELECT * FROM learning_roadmaps WHERE id = ? AND user_id = ?', roadmapId, userId);
   return row ? mapRoadmapRow(row) : null;
 }
 
-export function toggleRoadmapTask(
+export async function toggleRoadmapTask(
   userId: string,
   roadmapId: string,
   taskId: string,
   completed: boolean
-): LearningRoadmap | null {
-  const roadmap = getLearningRoadmap(userId, roadmapId);
+): Promise<LearningRoadmap | null> {
+  const roadmap = await getLearningRoadmap(userId, roadmapId);
   if (!roadmap) return null;
 
   const now = new Date().toISOString();
@@ -320,25 +316,26 @@ export function toggleRoadmapTask(
   }
   if (!found) return null;
 
-  const db = getDb();
-  db.prepare('UPDATE learning_roadmaps SET weeks_json = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(
+  const db = getAsyncDb();
+  await db.run(
+    'UPDATE learning_roadmaps SET weeks_json = ?, updated_at = ? WHERE id = ? AND user_id = ?',
     JSON.stringify(roadmap.weeks),
     now,
     roadmapId,
     userId
   );
 
-  invalidateCareerSnapshot(userId, 'roadmap_task_toggled');
+  await invalidateCareerSnapshotAsync(userId, 'roadmap_task_toggled');
   return getLearningRoadmap(userId, roadmapId);
 }
 
-export function updateSkillProficiency(
+export async function updateSkillProficiency(
   userId: string,
   roadmapId: string,
   skill: string,
   proficiency: SkillProficiency
-): LearningRoadmap | null {
-  const roadmap = getLearningRoadmap(userId, roadmapId);
+): Promise<LearningRoadmap | null> {
+  const roadmap = await getLearningRoadmap(userId, roadmapId);
   if (!roadmap) return null;
 
   const gap = roadmap.skillGaps.find((g) => g.skill.toLowerCase() === skill.toLowerCase());
@@ -346,34 +343,44 @@ export function updateSkillProficiency(
   gap.currentProficiency = proficiency;
 
   const now = new Date().toISOString();
-  const db = getDb();
-  db.prepare(
-    'UPDATE learning_roadmaps SET skill_gaps_json = ?, updated_at = ? WHERE id = ? AND user_id = ?'
-  ).run(JSON.stringify(roadmap.skillGaps), now, roadmapId, userId);
+  const db = getAsyncDb();
+  await db.run(
+    'UPDATE learning_roadmaps SET skill_gaps_json = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+    JSON.stringify(roadmap.skillGaps),
+    now,
+    roadmapId,
+    userId
+  );
 
-  invalidateCareerSnapshot(userId, 'roadmap_proficiency_updated');
+  await invalidateCareerSnapshotAsync(userId, 'roadmap_proficiency_updated');
   return getLearningRoadmap(userId, roadmapId);
 }
 
-export function updateRoadmapTargetDate(
+export async function updateRoadmapTargetDate(
   userId: string,
   roadmapId: string,
   targetDate: string
-): LearningRoadmap | null {
-  const db = getDb();
+): Promise<LearningRoadmap | null> {
+  const db = getAsyncDb();
   const now = new Date().toISOString();
-  const res = db
-    .prepare('UPDATE learning_roadmaps SET target_date = ?, updated_at = ? WHERE id = ? AND user_id = ?')
-    .run(targetDate, now, roadmapId, userId);
+  const res = await db.run(
+    'UPDATE learning_roadmaps SET target_date = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+    targetDate,
+    now,
+    roadmapId,
+    userId
+  );
   if (res.changes === 0) return null;
   return getLearningRoadmap(userId, roadmapId);
 }
 
-export function deleteLearningRoadmap(userId: string, roadmapId: string): boolean {
-  const db = getDb();
-  const res = db
-    .prepare('DELETE FROM learning_roadmaps WHERE id = ? AND user_id = ?')
-    .run(roadmapId, userId);
-  if (res.changes > 0) invalidateCareerSnapshot(userId, 'roadmap_deleted');
+export async function deleteLearningRoadmap(userId: string, roadmapId: string): Promise<boolean> {
+  const db = getAsyncDb();
+  const res = await db.run(
+    'DELETE FROM learning_roadmaps WHERE id = ? AND user_id = ?',
+    roadmapId,
+    userId
+  );
+  if (res.changes > 0) await invalidateCareerSnapshotAsync(userId, 'roadmap_deleted');
   return res.changes > 0;
 }

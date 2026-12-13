@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import type {
   AnswerEvaluation,
   CareerProfileData,
@@ -16,7 +16,7 @@ import type {
 import { getCareerProfile } from './profileService.js';
 import { getTargetJob } from './jobService.js';
 import { generateStructuredAiJson, sanitizeUntrustedText } from './aiProviderService.js';
-import { invalidateCareerSnapshot } from './snapshotInvalidation.js';
+import { invalidateCareerSnapshotAsync } from './snapshotInvalidation.js';
 import { getCareerSnapshot } from './careerSnapshotService.js';
 
 const EVALUATION_DISCLAIMER =
@@ -200,7 +200,7 @@ function buildGroundedQuestions(
   return candidates.slice(0, Math.max(1, count));
 }
 
-export function generateAndSaveQuestions(
+export async function generateAndSaveQuestions(
   userId: string,
   input: {
     targetJobId?: string | null;
@@ -208,9 +208,9 @@ export function generateAndSaveQuestions(
     difficulty: DifficultyLevel;
     count?: number;
   }
-): InterviewQuestion[] {
-  const profile = getCareerProfile(userId);
-  const job = input.targetJobId ? getTargetJob(userId, input.targetJobId) : null;
+): Promise<InterviewQuestion[]> {
+  const profile = await getCareerProfile(userId);
+  const job = input.targetJobId ? await getTargetJob(userId, input.targetJobId) : null;
   const generated = buildGroundedQuestions(
     profile,
     job,
@@ -219,18 +219,17 @@ export function generateAndSaveQuestions(
     input.count ?? 4
   );
 
-  const db = getDb();
+  const db = getAsyncDb();
   const now = new Date().toISOString();
   const saved: InterviewQuestion[] = [];
 
   for (const q of generated) {
     const id = crypto.randomUUID();
-    db.prepare(
+    await db.run(
       `INSERT INTO interview_questions (
         id, user_id, target_job_id, category, difficulty, question, framework,
         sample_answer, evaluating, follow_up_questions_json, source_context, bookmarked, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
-    ).run(
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
       id,
       userId,
       q.targetJobId,
@@ -257,14 +256,12 @@ export function generateAndSaveQuestions(
   return saved;
 }
 
-export function listInterviewQuestions(
+export async function listInterviewQuestions(
   userId: string,
   filters?: { bookmarkedOnly?: boolean; category?: InterviewCategory }
-): InterviewQuestion[] {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM interview_questions WHERE user_id = ? ORDER BY created_at DESC')
-    .all(userId) as Array<{
+): Promise<InterviewQuestion[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<{
     id: string;
     user_id: string;
     target_job_id: string | null;
@@ -278,7 +275,7 @@ export function listInterviewQuestions(
     source_context: string;
     bookmarked: number;
     created_at: string;
-  }>;
+  }>('SELECT * FROM interview_questions WHERE user_id = ? ORDER BY created_at DESC', userId);
 
   return rows
     .map((r) => ({
@@ -299,17 +296,20 @@ export function listInterviewQuestions(
     .filter((q) => (!filters?.bookmarkedOnly || q.bookmarked) && (!filters?.category || q.category === filters.category));
 }
 
-export function toggleBookmarkQuestion(
+export async function toggleBookmarkQuestion(
   userId: string,
   questionId: string,
   bookmarked: boolean
-): InterviewQuestion | null {
-  const db = getDb();
-  const res = db
-    .prepare('UPDATE interview_questions SET bookmarked = ? WHERE id = ? AND user_id = ?')
-    .run(bookmarked ? 1 : 0, questionId, userId);
+): Promise<InterviewQuestion | null> {
+  const db = getAsyncDb();
+  const res = await db.run(
+    'UPDATE interview_questions SET bookmarked = ? WHERE id = ? AND user_id = ?',
+    bookmarked ? 1 : 0,
+    questionId,
+    userId
+  );
   if (res.changes === 0) return null;
-  return listInterviewQuestions(userId).find((q) => q.id === questionId) ?? null;
+  return (await listInterviewQuestions(userId)).find((q) => q.id === questionId) ?? null;
 }
 
 export function evaluateInterviewAnswer(
@@ -417,25 +417,31 @@ export function evaluateInterviewAnswer(
   };
 }
 
-export function submitPracticeAnswer(
+export async function submitPracticeAnswer(
   userId: string,
   questionId: string,
   userAnswer: string
-): InterviewPracticeEntry | null {
-  const question = listInterviewQuestions(userId).find((q) => q.id === questionId);
+): Promise<InterviewPracticeEntry | null> {
+  const question = (await listInterviewQuestions(userId)).find((q) => q.id === questionId);
   if (!question) return null;
 
   const evaluation = evaluateInterviewAnswer(question.question, question.category, userAnswer);
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
 
-  const db = getDb();
-  db.prepare(
+  const db = getAsyncDb();
+  await db.run(
     `INSERT INTO interview_practice_history (id, user_id, question_id, user_answer, evaluation_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(id, userId, questionId, userAnswer.trim(), JSON.stringify(evaluation), now);
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    id,
+    userId,
+    questionId,
+    userAnswer.trim(),
+    JSON.stringify(evaluation),
+    now
+  );
 
-  invalidateCareerSnapshot(userId, 'interview_practice_evaluated');
+  await invalidateCareerSnapshotAsync(userId, 'interview_practice_evaluated');
 
   return {
     id,
@@ -448,17 +454,9 @@ export function submitPracticeAnswer(
   };
 }
 
-export function listPracticeHistory(userId: string): InterviewPracticeEntry[] {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT h.*, q.question, q.category
-       FROM interview_practice_history h
-       JOIN interview_questions q ON q.id = h.question_id
-       WHERE h.user_id = ?
-       ORDER BY h.created_at DESC`
-    )
-    .all(userId) as Array<{
+export async function listPracticeHistory(userId: string): Promise<InterviewPracticeEntry[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<{
     id: string;
     question_id: string;
     question: string;
@@ -466,7 +464,14 @@ export function listPracticeHistory(userId: string): InterviewPracticeEntry[] {
     user_answer: string;
     evaluation_json: string;
     created_at: string;
-  }>;
+  }>(
+    `SELECT h.*, q.question, q.category
+     FROM interview_practice_history h
+     JOIN interview_questions q ON q.id = h.question_id
+     WHERE h.user_id = ?
+     ORDER BY h.created_at DESC`,
+    userId
+  );
 
   return rows.map((r) => ({
     id: r.id,
@@ -540,8 +545,8 @@ export async function startMockInterview(
     timeLimitMinutes?: number | null;
   }
 ): Promise<MockInterviewSession> {
-  const profile = getCareerProfile(userId);
-  const job = input.targetJobId ? getTargetJob(userId, input.targetJobId) : null;
+  const profile = await getCareerProfile(userId);
+  const job = input.targetJobId ? await getTargetJob(userId, input.targetJobId) : null;
   const roleTitle = input.roleTitle?.trim() || job?.title || 'Software / Career Role';
   const categories: InterviewCategory[] =
     input.categories.length > 0 ? input.categories : ['technical', 'behavioral'];
@@ -596,13 +601,12 @@ export async function startMockInterview(
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  const db = getDb();
+  const db = getAsyncDb();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO mock_interviews (
       id, user_id, target_job_id, role_title, categories_json, time_limit_minutes, turns_json, summary_json, status, created_at, completed_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'in_progress', ?, NULL)`
-  ).run(
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'in_progress', ?, NULL)`,
     id,
     userId,
     job?.id ?? null,
@@ -613,36 +617,15 @@ export async function startMockInterview(
     now
   );
 
-  return getMockInterview(userId, id)!;
+  return (await getMockInterview(userId, id))!;
 }
 
-export function getMockInterview(userId: string, sessionId: string): MockInterviewSession | null {
-  const db = getDb();
-  const row = db
-    .prepare('SELECT * FROM mock_interviews WHERE id = ? AND user_id = ?')
-    .get(sessionId, userId) as
-    | {
-        id: string;
-        user_id: string;
-        target_job_id: string | null;
-        role_title: string;
-        categories_json: string;
-        time_limit_minutes: number | null;
-        turns_json: string;
-        summary_json: string | null;
-        status: string;
-        created_at: string;
-        completed_at: string | null;
-      }
-    | undefined;
-  return row ? mapMockRow(row) : null;
-}
-
-export function listMockInterviews(userId: string): MockInterviewSession[] {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM mock_interviews WHERE user_id = ? ORDER BY created_at DESC')
-    .all(userId) as Array<{
+export async function getMockInterview(
+  userId: string,
+  sessionId: string
+): Promise<MockInterviewSession | null> {
+  const db = getAsyncDb();
+  const row = await db.get<{
     id: string;
     user_id: string;
     target_job_id: string | null;
@@ -654,7 +637,25 @@ export function listMockInterviews(userId: string): MockInterviewSession[] {
     status: string;
     created_at: string;
     completed_at: string | null;
-  }>;
+  }>('SELECT * FROM mock_interviews WHERE id = ? AND user_id = ?', sessionId, userId);
+  return row ? mapMockRow(row) : null;
+}
+
+export async function listMockInterviews(userId: string): Promise<MockInterviewSession[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<{
+    id: string;
+    user_id: string;
+    target_job_id: string | null;
+    role_title: string;
+    categories_json: string;
+    time_limit_minutes: number | null;
+    turns_json: string;
+    summary_json: string | null;
+    status: string;
+    created_at: string;
+    completed_at: string | null;
+  }>('SELECT * FROM mock_interviews WHERE user_id = ? ORDER BY created_at DESC', userId);
   return rows.map(mapMockRow);
 }
 
@@ -701,7 +702,7 @@ export async function submitMockInterviewTurn(
   userAnswer: string,
   voiceOptions?: { isVoiceMode?: boolean; durationSeconds?: number }
 ): Promise<MockInterviewSession | null> {
-  const session = getMockInterview(userId, sessionId);
+  const session = await getMockInterview(userId, sessionId);
   if (!session || session.status === 'completed') return session;
 
   const currentTurn = session.turns[session.turns.length - 1];
@@ -710,8 +711,8 @@ export async function submitMockInterviewTurn(
   const now = new Date().toISOString();
   currentTurn.userAnswer = userAnswer.trim();
 
-  const profile = getCareerProfile(userId);
-  const job = session.targetJobId ? getTargetJob(userId, session.targetJobId) : null;
+  const profile = await getCareerProfile(userId);
+  const job = session.targetJobId ? await getTargetJob(userId, session.targetJobId) : null;
   const nextCat = session.categories[session.turns.length % session.categories.length];
 
   let baseEval: AnswerEvaluation | null = null;
@@ -818,8 +819,9 @@ export async function submitMockInterviewTurn(
     return completeMockInterviewSession(userId, session);
   }
 
-  const db = getDb();
-  db.prepare('UPDATE mock_interviews SET turns_json = ? WHERE id = ? AND user_id = ?').run(
+  const db = getAsyncDb();
+  await db.run(
+    'UPDATE mock_interviews SET turns_json = ? WHERE id = ? AND user_id = ?',
     JSON.stringify(session.turns),
     sessionId,
     userId
@@ -828,12 +830,12 @@ export async function submitMockInterviewTurn(
   return getMockInterview(userId, sessionId);
 }
 
-export function completeMockInterviewSession(
+export async function completeMockInterviewSession(
   userId: string,
   sessionOrId: MockInterviewSession | string
-): MockInterviewSession | null {
+): Promise<MockInterviewSession | null> {
   const session =
-    typeof sessionOrId === 'string' ? getMockInterview(userId, sessionOrId) : sessionOrId;
+    typeof sessionOrId === 'string' ? await getMockInterview(userId, sessionOrId) : sessionOrId;
   if (!session) return null;
 
   const answeredTurns = session.turns.filter((t) => t.evaluation !== null);
@@ -876,14 +878,19 @@ export function completeMockInterviewSession(
   };
 
   const now = new Date().toISOString();
-  const db = getDb();
-  db.prepare(
+  const db = getAsyncDb();
+  await db.run(
     `UPDATE mock_interviews
      SET turns_json = ?, summary_json = ?, status = 'completed', completed_at = ?
-     WHERE id = ? AND user_id = ?`
-  ).run(JSON.stringify(session.turns), JSON.stringify(summary), now, session.id, userId);
+     WHERE id = ? AND user_id = ?`,
+    JSON.stringify(session.turns),
+    JSON.stringify(summary),
+    now,
+    session.id,
+    userId
+  );
 
-  invalidateCareerSnapshot(userId, 'mock_interview_completed');
+  await invalidateCareerSnapshotAsync(userId, 'mock_interview_completed');
 
   return getMockInterview(userId, session.id);
 }

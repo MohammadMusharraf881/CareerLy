@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import type {
   CompanyIntel,
   DiscoveredJob,
@@ -12,115 +12,138 @@ import type {
 import { getDiscoveredJobById, searchDiscoveredJobs } from './jobDiscoveryService.js';
 import { attachMatchAndSavedState, getJobPreferences } from './jobMatchingService.js';
 import { getTargetJob } from './jobService.js';
-import { invalidateCareerSnapshot } from './snapshotInvalidation.js';
+import { invalidateCareerSnapshotAsync } from './snapshotInvalidation.js';
 import { INDIA_COMPANIES_DIRECTORY, type CompanyCategory } from '../data/indiaCompaniesDirectory.js';
 import { normalizeCompanyKey, normalizeLocationQuery } from './indiaLocations.js';
 
-export function logJobActivity(
+export async function logJobActivity(
   userId: string,
   jobId: string,
   action: 'viewed' | 'saved' | 'applied' | 'compared' | 'reported',
   metadata: Record<string, unknown> = {}
-): void {
-  const db = getDb();
-  db.prepare(
+): Promise<void> {
+  const db = getAsyncDb();
+  await db.run(
     `INSERT INTO job_activity_log (id, user_id, job_id, action, metadata_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(crypto.randomUUID(), userId, jobId, action, JSON.stringify(metadata), new Date().toISOString());
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    crypto.randomUUID(),
+    userId,
+    jobId,
+    action,
+    JSON.stringify(metadata),
+    new Date().toISOString()
+  );
 }
 
-export function saveDiscoveredJobToTracker(
+export async function saveDiscoveredJobToTracker(
   userId: string,
   discoveredJobId: string,
   options: { status?: JobStatus; notes?: string; followUpDate?: string; resumeVersionId?: string | null } = {}
-): TargetJob | null {
-  const discovered = getDiscoveredJobById(discoveredJobId);
+): Promise<TargetJob | null> {
+  const discovered = await getDiscoveredJobById(discoveredJobId);
   if (!discovered) return null;
 
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT id, status FROM target_jobs WHERE user_id = ? AND discovered_job_id = ?')
-    .get(userId, discoveredJobId) as { id: string; status: string } | undefined;
+  const db = getAsyncDb();
+  const existing = await db.get<{ id: string; status: string }>(
+    'SELECT id, status FROM target_jobs WHERE user_id = ? AND discovered_job_id = ?',
+    userId,
+    discoveredJobId
+  );
 
   const now = new Date().toISOString();
   const status: JobStatus = options.status ?? 'saved';
 
   if (existing) {
-    db.prepare(
-      `UPDATE target_jobs
-       SET status = COALESCE(?, status),
-           notes = COALESCE(?, notes),
-           follow_up_date = COALESCE(?, follow_up_date),
-           resume_version_id = COALESCE(?, resume_version_id),
-           updated_at = ?
-       WHERE id = ? AND user_id = ?`
-    ).run(
-      options.status ?? null,
-      options.notes ?? null,
-      options.followUpDate ?? null,
-      options.resumeVersionId ?? null,
-      now,
-      existing.id,
-      userId
-    );
-    if (options.status && options.status !== existing.status) {
-      db.prepare(
-        `INSERT INTO application_status_history (id, user_id, target_job_id, from_status, to_status, changed_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      ).run(crypto.randomUUID(), userId, existing.id, existing.status, options.status, now);
-    }
+    await db.transaction(async (tx) => {
+      await tx.run(
+        `UPDATE target_jobs
+         SET status = COALESCE(?, status),
+             notes = COALESCE(?, notes),
+             follow_up_date = COALESCE(?, follow_up_date),
+             resume_version_id = COALESCE(?, resume_version_id),
+             updated_at = ?
+         WHERE id = ? AND user_id = ?`,
+        options.status ?? null,
+        options.notes ?? null,
+        options.followUpDate ?? null,
+        options.resumeVersionId ?? null,
+        now,
+        existing.id,
+        userId
+      );
+      if (options.status && options.status !== existing.status) {
+        await tx.run(
+          `INSERT INTO application_status_history (id, user_id, target_job_id, from_status, to_status, changed_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          crypto.randomUUID(),
+          userId,
+          existing.id,
+          existing.status,
+          options.status,
+          now
+        );
+      }
+    });
     if (status === 'applied') {
-      logJobActivity(userId, discoveredJobId, 'applied');
+      await logJobActivity(userId, discoveredJobId, 'applied');
     }
-    invalidateCareerSnapshot(userId, 'discovered_job_updated');
+    await invalidateCareerSnapshotAsync(userId, 'discovered_job_updated');
     return getTargetJob(userId, existing.id);
   }
 
   const id = crypto.randomUUID();
-  db.prepare(
-    `INSERT INTO target_jobs (
-      id, user_id, title, company, location, description, extracted_requirements_json,
-      status, discovered_job_id, notes, follow_up_date, resume_version_id, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    id,
-    userId,
-    discovered.title,
-    discovered.company,
-    discovered.location,
-    discovered.description,
-    JSON.stringify(discovered.extractedRequirements),
-    status,
-    discoveredJobId,
-    options.notes ?? '',
-    options.followUpDate ?? '',
-    options.resumeVersionId ?? null,
-    now,
-    now
-  );
+  await db.transaction(async (tx) => {
+    await tx.run(
+      `INSERT INTO target_jobs (
+        id, user_id, title, company, location, description, extracted_requirements_json,
+        status, discovered_job_id, notes, follow_up_date, resume_version_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      userId,
+      discovered.title,
+      discovered.company,
+      discovered.location,
+      discovered.description,
+      JSON.stringify(discovered.extractedRequirements),
+      status,
+      discoveredJobId,
+      options.notes ?? '',
+      options.followUpDate ?? '',
+      options.resumeVersionId ?? null,
+      now,
+      now
+    );
 
-  db.prepare(
-    `INSERT INTO application_status_history (id, user_id, target_job_id, from_status, to_status, changed_at)
-     VALUES (?, ?, ?, NULL, ?, ?)`
-  ).run(crypto.randomUUID(), userId, id, status, now);
+    await tx.run(
+      `INSERT INTO application_status_history (id, user_id, target_job_id, from_status, to_status, changed_at)
+       VALUES (?, ?, ?, NULL, ?, ?)`,
+      crypto.randomUUID(),
+      userId,
+      id,
+      status,
+      now
+    );
+  });
 
-  logJobActivity(userId, discoveredJobId, status === 'applied' ? 'applied' : 'saved');
-  invalidateCareerSnapshot(userId, 'discovered_job_saved');
+  await logJobActivity(userId, discoveredJobId, status === 'applied' ? 'applied' : 'saved');
+  await invalidateCareerSnapshotAsync(userId, 'discovered_job_saved');
   return getTargetJob(userId, id);
 }
 
-export function compareJobs(userId: string, jobIds: string[]) {
-  const rawJobs = jobIds
-    .map((id) => getDiscoveredJobById(id))
-    .filter((j): j is DiscoveredJob => Boolean(j));
+export async function compareJobs(userId: string, jobIds: string[]) {
+  const rawJobs = (await Promise.all(jobIds.map((id) => getDiscoveredJobById(id)))).filter(
+    (j): j is DiscoveredJob => Boolean(j)
+  );
 
   if (rawJobs.length < 2) {
     return null;
   }
 
-  const jobs = attachMatchAndSavedState(userId, rawJobs);
-  const prefs = getJobPreferences(userId);
-  jobs.forEach((j) => logJobActivity(userId, j.id, 'compared'));
+  const jobs = await attachMatchAndSavedState(userId, rawJobs);
+  const prefs = await getJobPreferences(userId);
+  for (const j of jobs) {
+    await logJobActivity(userId, j.id, 'compared');
+  }
 
   const sortedByScore = [...jobs].sort((a, b) => (b.match?.score ?? 0) - (a.match?.score ?? 0));
   const mostAligned = sortedByScore[0];
@@ -163,7 +186,7 @@ export function compareJobs(userId: string, jobIds: string[]) {
 // Smart Job Alerts
 // ==========================================
 
-export function createJobAlert(
+export async function createJobAlert(
   userId: string,
   input: {
     name: string;
@@ -172,15 +195,14 @@ export function createJobAlert(
     inAppEnabled?: boolean;
     emailEnabled?: boolean;
   }
-): JobAlert {
-  const db = getDb();
+): Promise<JobAlert> {
+  const db = getAsyncDb();
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO job_alerts (id, user_id, name, criteria_json, frequency, in_app_enabled, email_enabled, is_active, last_run_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1, NULL, ?)`
-  ).run(
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, NULL, ?)`,
     id,
     userId,
     input.name.trim(),
@@ -191,15 +213,16 @@ export function createJobAlert(
     now
   );
 
-  runJobAlertsForUser(userId);
-  return listJobAlerts(userId).find((a) => a.id === id)!;
+  await runJobAlertsForUser(userId);
+  return (await listJobAlerts(userId)).find((a) => a.id === id)!;
 }
 
-export function listJobAlerts(userId: string): JobAlert[] {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM job_alerts WHERE user_id = ? ORDER BY created_at DESC')
-    .all(userId) as Array<Record<string, unknown>>;
+export async function listJobAlerts(userId: string): Promise<JobAlert[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<Record<string, unknown>>(
+    'SELECT * FROM job_alerts WHERE user_id = ? ORDER BY created_at DESC',
+    userId
+  );
 
   return rows.map((r) => ({
     id: String(r.id),
@@ -215,31 +238,38 @@ export function listJobAlerts(userId: string): JobAlert[] {
   }));
 }
 
-export function toggleJobAlert(userId: string, alertId: string, isActive: boolean): JobAlert | null {
-  const db = getDb();
-  const res = db
-    .prepare('UPDATE job_alerts SET is_active = ? WHERE id = ? AND user_id = ?')
-    .run(isActive ? 1 : 0, alertId, userId);
+export async function toggleJobAlert(
+  userId: string,
+  alertId: string,
+  isActive: boolean
+): Promise<JobAlert | null> {
+  const db = getAsyncDb();
+  const res = await db.run(
+    'UPDATE job_alerts SET is_active = ? WHERE id = ? AND user_id = ?',
+    isActive ? 1 : 0,
+    alertId,
+    userId
+  );
   if (res.changes === 0) return null;
-  return listJobAlerts(userId).find((a) => a.id === alertId) ?? null;
+  return (await listJobAlerts(userId)).find((a) => a.id === alertId) ?? null;
 }
 
-export function deleteJobAlert(userId: string, alertId: string): boolean {
-  const db = getDb();
-  const res = db.prepare('DELETE FROM job_alerts WHERE id = ? AND user_id = ?').run(alertId, userId);
+export async function deleteJobAlert(userId: string, alertId: string): Promise<boolean> {
+  const db = getAsyncDb();
+  const res = await db.run('DELETE FROM job_alerts WHERE id = ? AND user_id = ?', alertId, userId);
   return res.changes > 0;
 }
 
-export function runJobAlertsForUser(userId: string): number {
-  const db = getDb();
-  const alerts = listJobAlerts(userId).filter((a) => a.isActive && a.inAppEnabled);
+export async function runJobAlertsForUser(userId: string): Promise<number> {
+  const db = getAsyncDb();
+  const alerts = (await listJobAlerts(userId)).filter((a) => a.isActive && a.inAppEnabled);
   if (alerts.length === 0) return 0;
 
   let createdCount = 0;
   const now = new Date().toISOString();
 
   for (const alert of alerts) {
-    const { jobs } = searchDiscoveredJobs({
+    const { jobs } = await searchDiscoveredJobs({
       query: alert.criteria.query || alert.criteria.roles?.[0],
       skills: alert.criteria.skills,
       location: alert.criteria.locations?.[0],
@@ -248,40 +278,36 @@ export function runJobAlertsForUser(userId: string): number {
     });
 
     for (const job of jobs) {
-      const res = db
-        .prepare(
-          `INSERT OR IGNORE INTO job_alert_notifications (id, user_id, alert_id, job_id, message, is_read, created_at)
-           VALUES (?, ?, ?, ?, ?, 0, ?)`
-        )
-        .run(
-          crypto.randomUUID(),
-          userId,
-          alert.id,
-          job.id,
-          `Alert "${alert.name}": ${job.title} at ${job.company} (${job.location || 'Remote'})`,
-          now
-        );
+      const res = await db.run(
+        `INSERT OR IGNORE INTO job_alert_notifications (id, user_id, alert_id, job_id, message, is_read, created_at)
+         VALUES (?, ?, ?, ?, ?, 0, ?)`,
+        crypto.randomUUID(),
+        userId,
+        alert.id,
+        job.id,
+        `Alert "${alert.name}": ${job.title} at ${job.company} (${job.location || 'Remote'})`,
+        now
+      );
       if (res.changes > 0) createdCount++;
     }
 
-    db.prepare('UPDATE job_alerts SET last_run_at = ? WHERE id = ?').run(now, alert.id);
+    await db.run('UPDATE job_alerts SET last_run_at = ? WHERE id = ?', now, alert.id);
   }
 
   return createdCount;
 }
 
-export function listAlertNotifications(userId: string): JobAlertNotification[] {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT n.*, j.title as job_title, j.company
-       FROM job_alert_notifications n
-       JOIN discovered_jobs j ON j.id = n.job_id
-       WHERE n.user_id = ?
-       ORDER BY n.created_at DESC
-       LIMIT 50`
-    )
-    .all(userId) as Array<Record<string, unknown>>;
+export async function listAlertNotifications(userId: string): Promise<JobAlertNotification[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<Record<string, unknown>>(
+    `SELECT n.*, j.title as job_title, j.company
+     FROM job_alert_notifications n
+     JOIN discovered_jobs j ON j.id = n.job_id
+     WHERE n.user_id = ?
+     ORDER BY n.created_at DESC
+     LIMIT 50`,
+    userId
+  );
 
   return rows.map((r) => ({
     id: String(r.id),
@@ -295,9 +321,10 @@ export function listAlertNotifications(userId: string): JobAlertNotification[] {
   }));
 }
 
-export function markAlertNotificationRead(userId: string, notifId: string): void {
-  const db = getDb();
-  db.prepare('UPDATE job_alert_notifications SET is_read = 1 WHERE id = ? AND user_id = ?').run(
+export async function markAlertNotificationRead(userId: string, notifId: string): Promise<void> {
+  const db = getAsyncDb();
+  await db.run(
+    'UPDATE job_alert_notifications SET is_read = 1 WHERE id = ? AND user_id = ?',
     notifId,
     userId
   );
@@ -324,26 +351,24 @@ export interface EnrichedCompanyIntel extends CompanyIntel {
   isActivelyHiring: boolean;
 }
 
-export function listCompanies(filters: CompanyDirectoryFilters = {}): EnrichedCompanyIntel[] {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT c.*, COUNT(j.id) as open_count
-       FROM companies c
-       LEFT JOIN discovered_jobs j ON lower(j.company) = lower(c.name) AND j.freshness_status != 'expired'
-       GROUP BY c.id
-       ORDER BY open_count DESC, c.name ASC`
-    )
-    .all() as Array<Record<string, unknown>>;
+export async function listCompanies(
+  filters: CompanyDirectoryFilters = {}
+): Promise<EnrichedCompanyIntel[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<Record<string, unknown>>(
+    `SELECT c.*, COUNT(j.id) as open_count
+     FROM companies c
+     LEFT JOIN discovered_jobs j ON lower(j.company) = lower(c.name) AND j.freshness_status != 'expired'
+     GROUP BY c.id
+     ORDER BY open_count DESC, c.name ASC`
+  );
 
   const jobCountsByKey = new Map<string, number>();
-  const dbCountRows = db
-    .prepare(
-      `SELECT company, COUNT(*) as cnt FROM discovered_jobs
-       WHERE freshness_status != 'expired'
-       GROUP BY lower(company)`
-    )
-    .all() as Array<{ company: string; cnt: number }>;
+  const dbCountRows = await db.all<{ company: string; cnt: number }>(
+    `SELECT company, COUNT(*) as cnt FROM discovered_jobs
+     WHERE freshness_status != 'expired'
+     GROUP BY lower(company)`
+  );
 
   for (const r of dbCountRows) {
     const key = normalizeCompanyKey(r.company);
@@ -446,23 +471,25 @@ export function listCompanies(filters: CompanyDirectoryFilters = {}): EnrichedCo
 // Job Discovery Analytics
 // ==========================================
 
-export function getDiscoveryAnalytics(userId: string) {
-  const db = getDb();
-  const { jobs: allDiscovered } = searchDiscoveredJobs({ limit: 500, includeExpired: true });
-  const enriched = attachMatchAndSavedState(userId, allDiscovered);
+export async function getDiscoveryAnalytics(userId: string) {
+  const db = getAsyncDb();
+  const { jobs: allDiscovered } = await searchDiscoveredJobs({ limit: 500, includeExpired: true });
+  const enriched = await attachMatchAndSavedState(userId, allDiscovered);
 
-  const activityRows = db
-    .prepare('SELECT action, COUNT(*) as cnt FROM job_activity_log WHERE user_id = ? GROUP BY action')
-    .all(userId) as Array<{ action: string; cnt: number }>;
+  const activityRows = await db.all<{ action: string; cnt: number }>(
+    'SELECT action, COUNT(*) as cnt FROM job_activity_log WHERE user_id = ? GROUP BY action',
+    userId
+  );
 
   const activityCounts: Record<string, number> = {};
   for (const r of activityRows) {
-    activityCounts[r.action] = r.cnt;
+    activityCounts[r.action] = Number(r.cnt);
   }
 
-  const savedJobs = db
-    .prepare('SELECT status FROM target_jobs WHERE user_id = ?')
-    .all(userId) as Array<{ status: string }>;
+  const savedJobs = await db.all<{ status: string }>(
+    'SELECT status FROM target_jobs WHERE user_id = ?',
+    userId
+  );
 
   const statusBreakdown: Record<string, number> = {};
   for (const s of savedJobs) {

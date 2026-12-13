@@ -50,7 +50,7 @@ intelligenceRouter.post('/snapshot/refresh', async (req: AuthenticatedRequest, r
 intelligenceRouter.get('/skills', async (req: AuthenticatedRequest, res, next) => {
   try {
     const snapshot = await getCareerSnapshot(req.user!.id);
-    const evidence = listUserSkillEvidence(req.user!.id);
+    const evidence = await listUserSkillEvidence(req.user!.id);
     res.json({
       skills: snapshot.skillsOverview,
       evidence,
@@ -63,15 +63,15 @@ intelligenceRouter.get('/skills', async (req: AuthenticatedRequest, res, next) =
   }
 });
 
-intelligenceRouter.get('/analytics', (req: AuthenticatedRequest, res) => {
+intelligenceRouter.get('/analytics', async (req: AuthenticatedRequest, res) => {
   const period = (req.query.period as AnalyticsPeriod) || '30d';
   const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
   const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
-  const data = getComprehensiveCareerAnalytics(req.user!.id, period, startDate, endDate);
+  const data = await getComprehensiveCareerAnalytics(req.user!.id, period, startDate, endDate);
   res.json(data);
 });
 
-intelligenceRouter.post('/outcomes', (req: AuthenticatedRequest, res) => {
+intelligenceRouter.post('/outcomes', async (req: AuthenticatedRequest, res, next) => {
   const schema = z.object({
     targetJobId: z.string().min(1),
     outcome: z.enum(['assessment', 'interview', 'offer_received', 'rejected', 'withdrawn']),
@@ -84,12 +84,16 @@ intelligenceRouter.post('/outcomes', (req: AuthenticatedRequest, res) => {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid outcome payload.' });
     return;
   }
-  const recorded = recordApplicationOutcome(req.user!.id, parsed.data);
-  if (!recorded) {
-    res.status(404).json({ error: 'Target job not found.' });
-    return;
+  try {
+    const recorded = await recordApplicationOutcome(req.user!.id, parsed.data);
+    if (!recorded) {
+      res.status(404).json({ error: 'Target job not found.' });
+      return;
+    }
+    res.status(201).json({ outcome: recorded });
+  } catch (err) {
+    next(err);
   }
-  res.status(201).json({ outcome: recorded });
 });
 
 intelligenceRouter.get('/readiness', async (req: AuthenticatedRequest, res, next) => {
@@ -125,37 +129,45 @@ intelligenceRouter.post('/next-actions/:key/state', async (req: AuthenticatedReq
       res.status(400).json({ error: 'Invalid action state.' });
       return;
     }
-    setNextBestActionState(req.user!.id, String(req.params.key), parsed.data.status);
+    await setNextBestActionState(req.user!.id, String(req.params.key), parsed.data.status);
     res.json({ actions: await getNextBestActions(req.user!.id) });
   } catch (err) {
     next(err);
   }
 });
 
-intelligenceRouter.post('/roadmaps/:id/evolve', (req: AuthenticatedRequest, res) => {
+intelligenceRouter.post('/roadmaps/:id/evolve', async (req: AuthenticatedRequest, res, next) => {
   const schema = z.object({ newTargetRole: z.string().min(2) });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Please specify a new target role.' });
     return;
   }
-  const evolved = evolveRoadmapForNewRole(
-    req.user!.id,
-    String(req.params.id),
-    parsed.data.newTargetRole
-  );
-  if (!evolved) {
-    res.status(404).json({ error: 'Roadmap not found.' });
-    return;
+  try {
+    const evolved = await evolveRoadmapForNewRole(
+      req.user!.id,
+      String(req.params.id),
+      parsed.data.newTargetRole
+    );
+    if (!evolved) {
+      res.status(404).json({ error: 'Roadmap not found.' });
+      return;
+    }
+    res.json({ roadmap: evolved });
+  } catch (err) {
+    next(err);
   }
-  res.json({ roadmap: evolved });
 });
 
-intelligenceRouter.get('/goals', (req: AuthenticatedRequest, res) => {
-  res.json({ goals: listCareerGoals(req.user!.id) });
+intelligenceRouter.get('/goals', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    res.json({ goals: await listCareerGoals(req.user!.id) });
+  } catch (err) {
+    next(err);
+  }
 });
 
-intelligenceRouter.post('/goals', (req: AuthenticatedRequest, res) => {
+intelligenceRouter.post('/goals', async (req: AuthenticatedRequest, res, next) => {
   const schema = z.object({
     title: z.string().min(2, 'Goal title is required'),
     targetRole: z.string().optional(),
@@ -167,37 +179,49 @@ intelligenceRouter.post('/goals', (req: AuthenticatedRequest, res) => {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid goal input.' });
     return;
   }
-  const goal = createCareerGoal(req.user!.id, parsed.data);
-  res.status(201).json({ goal });
+  try {
+    const goal = await createCareerGoal(req.user!.id, parsed.data);
+    res.status(201).json({ goal });
+  } catch (err) {
+    next(err);
+  }
 });
 
-intelligenceRouter.patch('/goals/:id/milestones/:milestoneId', (req: AuthenticatedRequest, res) => {
+intelligenceRouter.patch('/goals/:id/milestones/:milestoneId', async (req: AuthenticatedRequest, res, next) => {
   const schema = z.object({ completed: z.boolean() });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid milestone update.' });
     return;
   }
-  const updated = toggleGoalMilestone(
-    req.user!.id,
-    String(req.params.id),
-    String(req.params.milestoneId),
-    parsed.data.completed
-  );
-  if (!updated) {
-    res.status(404).json({ error: 'Goal or milestone not found.' });
-    return;
+  try {
+    const updated = await toggleGoalMilestone(
+      req.user!.id,
+      String(req.params.id),
+      String(req.params.milestoneId),
+      parsed.data.completed
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'Goal or milestone not found.' });
+      return;
+    }
+    res.json({ goal: updated });
+  } catch (err) {
+    next(err);
   }
-  res.json({ goal: updated });
 });
 
-intelligenceRouter.delete('/goals/:id', (req: AuthenticatedRequest, res) => {
-  const deleted = deleteCareerGoal(req.user!.id, String(req.params.id));
-  if (!deleted) {
-    res.status(404).json({ error: 'Goal not found.' });
-    return;
+intelligenceRouter.delete('/goals/:id', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const deleted = await deleteCareerGoal(req.user!.id, String(req.params.id));
+    if (!deleted) {
+      res.status(404).json({ error: 'Goal not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
   }
-  res.json({ ok: true });
 });
 
 intelligenceRouter.get('/report', async (req: AuthenticatedRequest, res, next) => {
@@ -212,11 +236,15 @@ intelligenceRouter.get('/report', async (req: AuthenticatedRequest, res, next) =
   }
 });
 
-intelligenceRouter.get('/privacy', (req: AuthenticatedRequest, res) => {
-  res.json({ privacy: getAnalyticsPrivacy(req.user!.id) });
+intelligenceRouter.get('/privacy', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    res.json({ privacy: await getAnalyticsPrivacy(req.user!.id) });
+  } catch (err) {
+    next(err);
+  }
 });
 
-intelligenceRouter.put('/privacy', (req: AuthenticatedRequest, res) => {
+intelligenceRouter.put('/privacy', async (req: AuthenticatedRequest, res, next) => {
   const schema = z.object({
     includeInTrends: z.boolean(),
     defaultPeriod: z.string(),
@@ -226,5 +254,9 @@ intelligenceRouter.put('/privacy', (req: AuthenticatedRequest, res) => {
     res.status(400).json({ error: 'Invalid privacy preferences.' });
     return;
   }
-  res.json({ privacy: updateAnalyticsPrivacy(req.user!.id, parsed.data) });
+  try {
+    res.json({ privacy: await updateAnalyticsPrivacy(req.user!.id, parsed.data) });
+  } catch (err) {
+    next(err);
+  }
 });

@@ -13,13 +13,13 @@ import { getCareerSnapshot } from './careerSnapshotService.js';
 
 export async function getPreparationDashboard(userId: string) {
   const snapshot = await getCareerSnapshot(userId);
-  const jobs = listTargetJobs(userId);
-  const resumeVersions = listResumeVersions(userId);
-  const roadmaps = listLearningRoadmaps(userId);
-  const mockInterviews = listMockInterviews(userId);
-  const interviewQuestions = listInterviewQuestions(userId);
-  const assessmentAttempts = listAssessmentAttempts(userId);
-  const bookmarkedAssessmentQuestions = listBookmarkedAssessmentQuestions(userId);
+  const jobs = await listTargetJobs(userId);
+  const resumeVersions = await listResumeVersions(userId);
+  const roadmaps = await listLearningRoadmaps(userId);
+  const mockInterviews = await listMockInterviews(userId);
+  const interviewQuestions = await listInterviewQuestions(userId);
+  const assessmentAttempts = await listAssessmentAttempts(userId);
+  const bookmarkedAssessmentQuestions = await listBookmarkedAssessmentQuestions(userId);
 
   const pendingLearningTasks = roadmaps.flatMap((r) =>
     r.weeks.flatMap((w) =>

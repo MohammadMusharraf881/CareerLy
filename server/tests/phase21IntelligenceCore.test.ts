@@ -276,8 +276,8 @@ describe('Phase 2.1 Intelligence Foundation (Snapshot & Skill Evidence Core)', (
   });
 
   it('keeps skill evidence synchronization idempotent across repeated rebuilds', async () => {
-    const first = syncUserSkillEvidence(userAId);
-    const second = syncUserSkillEvidence(userAId);
+    const first = await syncUserSkillEvidence(userAId);
+    const second = await syncUserSkillEvidence(userAId);
     assert.equal(first.length, second.length);
 
     const firstKeys = first.map(
@@ -546,7 +546,7 @@ describe('Phase 2.1 Intelligence Foundation (Snapshot & Skill Evidence Core)', (
     assert.ok(discDetail.job.match.missingCriticalSkills.includes('Redis'));
 
     // Record rejection outcome -> MUST NOT infer Redis or Python skill deficiency in skill_evidence
-    const skillCountBeforeRejection = syncUserSkillEvidence(userAId).length;
+    const skillCountBeforeRejection = (await syncUserSkillEvidence(userAId)).length;
     await fetch(`${baseUrl}/api/intelligence/outcomes`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookieA },
@@ -560,6 +560,6 @@ describe('Phase 2.1 Intelligence Foundation (Snapshot & Skill Evidence Core)', (
     const snapAfterRejection = await getCareerSnapshot(userAId);
     assert.equal(snapAfterRejection.outcomeSignals.rejectedCount, 1);
     assert.ok(snapAfterRejection.outcomeSignals.guardrailNote.includes('never treated as proof'));
-    assert.equal(syncUserSkillEvidence(userAId).length, skillCountBeforeRejection);
+    assert.equal((await syncUserSkillEvidence(userAId)).length, skillCountBeforeRejection);
   });
 });

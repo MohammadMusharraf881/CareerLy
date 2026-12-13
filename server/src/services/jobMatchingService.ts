@@ -1,4 +1,4 @@
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import type {
   AdvancedJobMatch,
   CareerProfileData,
@@ -12,13 +12,14 @@ import type {
 import { getCareerProfile } from './profileService.js';
 import { evaluateUnifiedJobMatch } from './jobMatchingCore.js';
 import { searchDiscoveredJobs } from './jobDiscoveryService.js';
-import { invalidateCareerSnapshot } from './snapshotInvalidation.js';
+import { invalidateCareerSnapshotAsync } from './snapshotInvalidation.js';
 
-export function getJobPreferences(userId: string): JobPreferences {
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM job_preferences WHERE user_id = ?').get(userId) as
-    | Record<string, unknown>
-    | undefined;
+export async function getJobPreferences(userId: string): Promise<JobPreferences> {
+  const db = getAsyncDb();
+  const row = await db.get<Record<string, unknown>>(
+    'SELECT * FROM job_preferences WHERE user_id = ?',
+    userId
+  );
 
   if (!row) {
     return {
@@ -51,13 +52,13 @@ export function getJobPreferences(userId: string): JobPreferences {
   };
 }
 
-export function saveJobPreferences(
+export async function saveJobPreferences(
   userId: string,
   input: Omit<JobPreferences, 'userId' | 'updatedAt'>
-): JobPreferences {
-  const db = getDb();
+): Promise<JobPreferences> {
+  const db = getAsyncDb();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `INSERT INTO job_preferences (
       user_id, target_roles_json, preferred_industries_json, preferred_locations_json,
       min_salary_lpa, preferred_arrangements_json, preferred_employment_types_json,
@@ -73,8 +74,7 @@ export function saveJobPreferences(
       notice_period = excluded.notice_period,
       immediate_joiner = excluded.immediate_joiner,
       career_goals = excluded.career_goals,
-      updated_at = excluded.updated_at`
-  ).run(
+      updated_at = excluded.updated_at`,
     userId,
     JSON.stringify(input.targetRoles ?? []),
     JSON.stringify(input.preferredIndustries ?? []),
@@ -88,7 +88,7 @@ export function saveJobPreferences(
     now
   );
 
-  invalidateCareerSnapshot(userId, 'job_preferences_updated');
+  await invalidateCareerSnapshotAsync(userId, 'job_preferences_updated');
   return getJobPreferences(userId);
 }
 
@@ -107,14 +107,15 @@ export function evaluateAdvancedJobMatch(
   }).advancedMatch;
 }
 
-export function attachMatchAndSavedState(userId: string, jobs: DiscoveredJob[]): DiscoveredJob[] {
-  const profile = getCareerProfile(userId);
-  const prefs = getJobPreferences(userId);
-  const db = getDb();
+export async function attachMatchAndSavedState(userId: string, jobs: DiscoveredJob[]): Promise<DiscoveredJob[]> {
+  const profile = await getCareerProfile(userId);
+  const prefs = await getJobPreferences(userId);
+  const db = getAsyncDb();
 
-  const savedRows = db
-    .prepare('SELECT id, discovered_job_id FROM target_jobs WHERE user_id = ? AND discovered_job_id IS NOT NULL')
-    .all(userId) as Array<{ id: string; discovered_job_id: string }>;
+  const savedRows = await db.all<{ id: string; discovered_job_id: string }>(
+    'SELECT id, discovered_job_id FROM target_jobs WHERE user_id = ? AND discovered_job_id IS NOT NULL',
+    userId
+  );
 
   const savedMap = new Map<string, string>();
   for (const r of savedRows) {
@@ -129,9 +130,9 @@ export function attachMatchAndSavedState(userId: string, jobs: DiscoveredJob[]):
   }));
 }
 
-export function getPersonalizedRecommendations(userId: string) {
-  const { jobs } = searchDiscoveredJobs({ limit: 50, includeExpired: false });
-  const enriched = attachMatchAndSavedState(userId, jobs).sort(
+export async function getPersonalizedRecommendations(userId: string) {
+  const { jobs } = await searchDiscoveredJobs({ limit: 50, includeExpired: false });
+  const enriched = (await attachMatchAndSavedState(userId, jobs)).sort(
     (a, b) => (b.match?.score ?? 0) - (a.match?.score ?? 0)
   );
 

@@ -1,35 +1,41 @@
 import crypto from 'node:crypto';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import { getCareerProfile } from './profileService.js';
 
-export function logEcosystemAudit(
+export async function logEcosystemAudit(
   actorUserId: string,
   action: string,
   targetType: string,
   targetId: string,
   detail: string
-) {
-  const db = getDb();
-  db.prepare(
+): Promise<void> {
+  const db = getAsyncDb();
+  await db.run(
     `INSERT INTO ecosystem_audit_logs (id, actor_user_id, action, target_type, target_id, detail, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).run(crypto.randomUUID(), actorUserId, action, targetType, targetId, detail, new Date().toISOString());
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    crypto.randomUUID(),
+    actorUserId,
+    action,
+    targetType,
+    targetId,
+    detail,
+    new Date().toISOString()
+  );
 }
 
-export function listAuditLogs(actorUserId: string) {
-  const db = getDb();
-  return db
-    .prepare(
-      'SELECT * FROM ecosystem_audit_logs WHERE actor_user_id = ? ORDER BY created_at DESC LIMIT 30'
-    )
-    .all(actorUserId);
+export async function listAuditLogs(actorUserId: string) {
+  const db = getAsyncDb();
+  return db.all(
+    'SELECT * FROM ecosystem_audit_logs WHERE actor_user_id = ? ORDER BY created_at DESC LIMIT 30',
+    actorUserId
+  );
 }
 
 // ==========================================
 // 1. Career Mentor & Expert Network
 // ==========================================
 
-export function registerMentorProfile(
+export async function registerMentorProfile(
   userId: string,
   input: {
     name: string;
@@ -45,14 +51,12 @@ export function registerMentorProfile(
     profileUrl?: string;
   }
 ) {
-  const db = getDb();
-  const existing = db.prepare('SELECT id FROM mentors WHERE user_id = ?').get(userId) as
-    | { id: string }
-    | undefined;
+  const db = getAsyncDb();
+  const existing = await db.get<{ id: string }>('SELECT id FROM mentors WHERE user_id = ?', userId);
   const id = existing?.id ?? crypto.randomUUID();
   const now = new Date().toISOString();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO mentors (
       id, user_id, name, intro, industry, current_role, expertise_json, years_experience,
       topics_json, languages_json, availability, pricing_display, profile_url, verification_status, is_reported, created_at
@@ -68,8 +72,7 @@ export function registerMentorProfile(
       languages_json = excluded.languages_json,
       availability = excluded.availability,
       pricing_display = excluded.pricing_display,
-      profile_url = excluded.profile_url`
-  ).run(
+      profile_url = excluded.profile_url`,
     id,
     userId,
     input.name.trim(),
@@ -86,14 +89,12 @@ export function registerMentorProfile(
     now
   );
 
-  return listMentors().find((m) => m.id === id)!;
+  return (await listMentors()).find((m) => m.id === id)!;
 }
 
-export function listMentors(filters?: { industry?: string; expertise?: string; language?: string }) {
-  const db = getDb();
-  const rows = db.prepare('SELECT * FROM mentors ORDER BY created_at DESC').all() as Array<
-    Record<string, unknown>
-  >;
+export async function listMentors(filters?: { industry?: string; expertise?: string; language?: string }) {
+  const db = getAsyncDb();
+  const rows = await db.all<Record<string, unknown>>('SELECT * FROM mentors ORDER BY created_at DESC');
 
   return rows
     .map((r) => ({
@@ -134,21 +135,20 @@ export function listMentors(filters?: { industry?: string; expertise?: string; l
     });
 }
 
-export function requestMentoringSession(
+export async function requestMentoringSession(
   menteeUserId: string,
   input: { mentorId: string; topic: string; scheduledAt: string; questions?: string }
 ) {
-  const db = getDb();
-  const mentor = db.prepare('SELECT id FROM mentors WHERE id = ?').get(input.mentorId);
+  const db = getAsyncDb();
+  const mentor = await db.get('SELECT id FROM mentors WHERE id = ?', input.mentorId);
   if (!mentor) return null;
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO mentoring_sessions (id, mentor_id, mentee_user_id, topic, scheduled_at, questions, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'requested', ?, ?)`
-  ).run(
+     VALUES (?, ?, ?, ?, ?, ?, 'requested', ?, ?)`,
     id,
     input.mentorId,
     menteeUserId,
@@ -159,20 +159,20 @@ export function requestMentoringSession(
     now
   );
 
-  return listMentoringSessions(menteeUserId).find((s) => s.id === id)!;
+  return (await listMentoringSessions(menteeUserId)).find((s) => s.id === id)!;
 }
 
-export function listMentoringSessions(userId: string) {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT ms.*, m.name as mentor_name, m.current_role as mentor_role
-       FROM mentoring_sessions ms
-       JOIN mentors m ON m.id = ms.mentor_id
-       WHERE ms.mentee_user_id = ? OR m.user_id = ?
-       ORDER BY ms.created_at DESC`
-    )
-    .all(userId, userId) as Array<Record<string, unknown>>;
+export async function listMentoringSessions(userId: string) {
+  const db = getAsyncDb();
+  const rows = await db.all<Record<string, unknown>>(
+    `SELECT ms.*, m.name as mentor_name, m.current_role as mentor_role
+     FROM mentoring_sessions ms
+     JOIN mentors m ON m.id = ms.mentor_id
+     WHERE ms.mentee_user_id = ? OR m.user_id = ?
+     ORDER BY ms.created_at DESC`,
+    userId,
+    userId
+  );
 
   return rows.map((r) => ({
     id: String(r.id),
@@ -190,31 +190,31 @@ export function listMentoringSessions(userId: string) {
   }));
 }
 
-export function updateMentoringSession(
+export async function updateMentoringSession(
   userId: string,
   sessionId: string,
   patch: { status?: string; scheduledAt?: string; feedbackRating?: number; feedbackComment?: string }
 ) {
-  const db = getDb();
-  const existing = db
-    .prepare(
-      `SELECT ms.id FROM mentoring_sessions ms
-       JOIN mentors m ON m.id = ms.mentor_id
-       WHERE ms.id = ? AND (ms.mentee_user_id = ? OR m.user_id = ?)`
-    )
-    .get(sessionId, userId, userId);
+  const db = getAsyncDb();
+  const existing = await db.get(
+    `SELECT ms.id FROM mentoring_sessions ms
+     JOIN mentors m ON m.id = ms.mentor_id
+     WHERE ms.id = ? AND (ms.mentee_user_id = ? OR m.user_id = ?)`,
+    sessionId,
+    userId,
+    userId
+  );
   if (!existing) return null;
 
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `UPDATE mentoring_sessions
      SET status = COALESCE(?, status),
          scheduled_at = COALESCE(?, scheduled_at),
          feedback_rating = COALESCE(?, feedback_rating),
          feedback_comment = COALESCE(?, feedback_comment),
          updated_at = ?
-     WHERE id = ?`
-  ).run(
+     WHERE id = ?`,
     patch.status ?? null,
     patch.scheduledAt ?? null,
     patch.feedbackRating ?? null,
@@ -223,14 +223,14 @@ export function updateMentoringSession(
     sessionId
   );
 
-  return listMentoringSessions(userId).find((s) => s.id === sessionId) ?? null;
+  return (await listMentoringSessions(userId)).find((s) => s.id === sessionId) ?? null;
 }
 
-export function reportMentor(userId: string, mentorId: string, reason: string) {
-  const db = getDb();
-  const res = db.prepare('UPDATE mentors SET is_reported = 1 WHERE id = ?').run(mentorId);
+export async function reportMentor(userId: string, mentorId: string, reason: string) {
+  const db = getAsyncDb();
+  const res = await db.run('UPDATE mentors SET is_reported = 1 WHERE id = ?', mentorId);
   if (res.changes === 0) return false;
-  logEcosystemAudit(userId, 'mentor_reported', 'mentor', mentorId, reason);
+  await logEcosystemAudit(userId, 'mentor_reported', 'mentor', mentorId, reason);
   return true;
 }
 
@@ -238,46 +238,59 @@ export function reportMentor(userId: string, mentorId: string, reason: string) {
 // 2. College & University Career Management
 // ==========================================
 
-export function createInstitution(
+export async function createInstitution(
   adminUserId: string,
   input: { name: string; city: string; departments: string[] }
 ) {
-  const db = getDb();
+  const db = getAsyncDb();
   const id = crypto.randomUUID();
   const inviteCode = `CAMPUS-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const now = new Date().toISOString();
 
-  db.prepare(
-    `INSERT INTO institutions (id, admin_user_id, name, city, invite_code, departments_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).run(id, adminUserId, input.name.trim(), input.city.trim(), inviteCode, JSON.stringify(input.departments), now);
+  await db.transaction(async (tx) => {
+    await tx.run(
+      `INSERT INTO institutions (id, admin_user_id, name, city, invite_code, departments_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      adminUserId,
+      input.name.trim(),
+      input.city.trim(),
+      inviteCode,
+      JSON.stringify(input.departments),
+      now
+    );
 
-  db.prepare(
-    `INSERT INTO institution_memberships (id, institution_id, user_id, role, department, share_profile_consent, joined_at)
-     VALUES (?, ?, ?, 'placement_officer', 'Placement Cell', 1, ?)`
-  ).run(crypto.randomUUID(), id, adminUserId, now);
+    await tx.run(
+      `INSERT INTO institution_memberships (id, institution_id, user_id, role, department, share_profile_consent, joined_at)
+       VALUES (?, ?, ?, 'placement_officer', 'Placement Cell', 1, ?)`,
+      crypto.randomUUID(),
+      id,
+      adminUserId,
+      now
+    );
+  });
 
-  return getInstitutionForUser(adminUserId, id)!;
+  return (await getInstitutionForUser(adminUserId, id))!;
 }
 
-export function joinInstitutionByCode(
+export async function joinInstitutionByCode(
   userId: string,
   input: { inviteCode: string; department: string; shareProfileConsent: boolean }
 ) {
-  const db = getDb();
-  const inst = db
-    .prepare('SELECT id FROM institutions WHERE invite_code = ?')
-    .get(input.inviteCode.trim().toUpperCase()) as { id: string } | undefined;
+  const db = getAsyncDb();
+  const inst = await db.get<{ id: string }>(
+    'SELECT id FROM institutions WHERE invite_code = ?',
+    input.inviteCode.trim().toUpperCase()
+  );
   if (!inst) return null;
 
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `INSERT INTO institution_memberships (id, institution_id, user_id, role, department, share_profile_consent, joined_at)
      VALUES (?, ?, ?, 'student', ?, ?, ?)
      ON CONFLICT(institution_id, user_id) DO UPDATE SET
        department = excluded.department,
-       share_profile_consent = excluded.share_profile_consent`
-  ).run(
+       share_profile_consent = excluded.share_profile_consent`,
     crypto.randomUUID(),
     inst.id,
     userId,
@@ -289,17 +302,16 @@ export function joinInstitutionByCode(
   return getInstitutionForUser(userId, inst.id);
 }
 
-export function listUserInstitutions(userId: string) {
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT i.*, m.role as member_role, m.department, m.share_profile_consent
-       FROM institutions i
-       JOIN institution_memberships m ON m.institution_id = i.id
-       WHERE m.user_id = ?
-       ORDER BY i.created_at DESC`
-    )
-    .all(userId) as Array<Record<string, unknown>>;
+export async function listUserInstitutions(userId: string) {
+  const db = getAsyncDb();
+  const rows = await db.all<Record<string, unknown>>(
+    `SELECT i.*, m.role as member_role, m.department, m.share_profile_consent
+     FROM institutions i
+     JOIN institution_memberships m ON m.institution_id = i.id
+     WHERE m.user_id = ?
+     ORDER BY i.created_at DESC`,
+    userId
+  );
 
   return rows.map((r) => ({
     id: String(r.id),
@@ -314,16 +326,15 @@ export function listUserInstitutions(userId: string) {
   }));
 }
 
-export function getInstitutionForUser(userId: string, institutionId: string) {
-  const inst = listUserInstitutions(userId).find((i) => i.id === institutionId);
+export async function getInstitutionForUser(userId: string, institutionId: string) {
+  const inst = (await listUserInstitutions(userId)).find((i) => i.id === institutionId);
   if (!inst) return null;
 
-  const db = getDb();
-  const opportunities = db
-    .prepare(
-      'SELECT * FROM institution_opportunities WHERE institution_id = ? ORDER BY created_at DESC'
-    )
-    .all(institutionId);
+  const db = getAsyncDb();
+  const opportunities = await db.all(
+    'SELECT * FROM institution_opportunities WHERE institution_id = ? ORDER BY created_at DESC',
+    institutionId
+  );
 
   let studentsSummary: Array<{
     userId: string;
@@ -334,34 +345,34 @@ export function getInstitutionForUser(userId: string, institutionId: string) {
   }> = [];
 
   if (inst.memberRole === 'placement_officer') {
-    const members = db
-      .prepare(
-        `SELECT m.user_id, m.department, m.share_profile_consent
-         FROM institution_memberships m
-         WHERE m.institution_id = ? AND m.role = 'student'`
-      )
-      .all(institutionId) as Array<{
+    const members = await db.all<{
       user_id: string;
       department: string;
       share_profile_consent: number;
-    }>;
+    }>(
+      `SELECT m.user_id, m.department, m.share_profile_consent
+       FROM institution_memberships m
+       WHERE m.institution_id = ? AND m.role = 'student'`,
+      institutionId
+    );
 
-    // Privacy rule: ONLY include students who explicitly consented to share_profile_consent
-    studentsSummary = members
-      .filter((m) => m.share_profile_consent === 1)
-      .map((m) => {
-        const p = getCareerProfile(m.user_id);
-        return {
-          userId: m.user_id,
-          fullName: p.personalInfo.fullName,
-          department: m.department,
-          profileCompletionPct: p.completion.percentage,
-          skillsCount:
-            p.skills.languages.length + p.skills.frameworks.length + p.skills.technical.length,
-        };
-      });
+    studentsSummary = await Promise.all(
+      members
+        .filter((m) => m.share_profile_consent === 1)
+        .map(async (m) => {
+          const p = await getCareerProfile(m.user_id);
+          return {
+            userId: m.user_id,
+            fullName: p.personalInfo.fullName,
+            department: m.department,
+            profileCompletionPct: p.completion.percentage,
+            skillsCount:
+              p.skills.languages.length + p.skills.frameworks.length + p.skills.technical.length,
+          };
+        })
+    );
 
-    logEcosystemAudit(
+    await logEcosystemAudit(
       userId,
       'institution_view_students',
       'institution',
@@ -377,25 +388,24 @@ export function getInstitutionForUser(userId: string, institutionId: string) {
   };
 }
 
-export function createInstitutionOpportunity(
+export async function createInstitutionOpportunity(
   officerUserId: string,
   institutionId: string,
   input: { title: string; company: string; eligibility?: string; description: string; deadlineAt?: string }
 ) {
-  const db = getDb();
-  const membership = db
-    .prepare(
-      "SELECT role FROM institution_memberships WHERE institution_id = ? AND user_id = ? AND role = 'placement_officer'"
-    )
-    .get(institutionId, officerUserId);
+  const db = getAsyncDb();
+  const membership = await db.get(
+    "SELECT role FROM institution_memberships WHERE institution_id = ? AND user_id = ? AND role = 'placement_officer'",
+    institutionId,
+    officerUserId
+  );
   if (!membership) return null;
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `INSERT INTO institution_opportunities (id, institution_id, title, company, eligibility, description, deadline_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     institutionId,
     input.title.trim(),
@@ -413,7 +423,7 @@ export function createInstitutionOpportunity(
 // 3. Employer & Recruiter Integration
 // ==========================================
 
-export function registerEmployerProfile(
+export async function registerEmployerProfile(
   userId: string,
   input: {
     companyName: string;
@@ -423,14 +433,15 @@ export function registerEmployerProfile(
     contactEmail: string;
   }
 ) {
-  const db = getDb();
-  const existing = db.prepare('SELECT id FROM employers WHERE owner_user_id = ?').get(userId) as
-    | { id: string }
-    | undefined;
+  const db = getAsyncDb();
+  const existing = await db.get<{ id: string }>(
+    'SELECT id FROM employers WHERE owner_user_id = ?',
+    userId
+  );
   const id = existing?.id ?? crypto.randomUUID();
   const now = new Date().toISOString();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO employers (id, owner_user_id, company_name, industry, careers_url, description, contact_email, verification_status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, 'unverified', ?)
      ON CONFLICT(owner_user_id) DO UPDATE SET
@@ -438,8 +449,7 @@ export function registerEmployerProfile(
        industry = excluded.industry,
        careers_url = excluded.careers_url,
        description = excluded.description,
-       contact_email = excluded.contact_email`
-  ).run(
+       contact_email = excluded.contact_email`,
     id,
     userId,
     input.companyName.trim(),
@@ -450,25 +460,25 @@ export function registerEmployerProfile(
     now
   );
 
-  return db.prepare('SELECT * FROM employers WHERE id = ?').get(id);
+  return db.get('SELECT * FROM employers WHERE id = ?', id);
 }
 
-export function createEmployerJob(
+export async function createEmployerJob(
   ownerUserId: string,
   input: { title: string; location: string; eligibility?: string; description: string }
 ) {
-  const db = getDb();
-  const emp = db.prepare('SELECT id FROM employers WHERE owner_user_id = ?').get(ownerUserId) as
-    | { id: string }
-    | undefined;
+  const db = getAsyncDb();
+  const emp = await db.get<{ id: string }>(
+    'SELECT id FROM employers WHERE owner_user_id = ?',
+    ownerUserId
+  );
   if (!emp) return null;
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `INSERT INTO employer_jobs (id, employer_id, title, location, eligibility, description, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`
-  ).run(
+     VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`,
     id,
     emp.id,
     input.title.trim(),
@@ -478,75 +488,83 @@ export function createEmployerJob(
     now
   );
 
-  return db.prepare('SELECT * FROM employer_jobs WHERE id = ?').get(id);
+  return db.get('SELECT * FROM employer_jobs WHERE id = ?', id);
 }
 
-export function listEmployerJobs() {
-  const db = getDb();
-  return db
-    .prepare(
-      `SELECT ej.*, e.company_name, e.industry, e.verification_status
-       FROM employer_jobs ej
-       JOIN employers e ON e.id = ej.employer_id
-       WHERE ej.status = 'open'
-       ORDER BY ej.created_at DESC`
-    )
-    .all();
+export async function listEmployerJobs() {
+  const db = getAsyncDb();
+  return db.all(
+    `SELECT ej.*, e.company_name, e.industry, e.verification_status
+     FROM employer_jobs ej
+     JOIN employers e ON e.id = ej.employer_id
+     WHERE ej.status = 'open'
+     ORDER BY ej.created_at DESC`
+  );
 }
 
-export function applyToEmployerJob(candidateUserId: string, employerJobId: string) {
-  const db = getDb();
-  const job = db.prepare('SELECT id FROM employer_jobs WHERE id = ?').get(employerJobId);
+export async function applyToEmployerJob(candidateUserId: string, employerJobId: string) {
+  const db = getAsyncDb();
+  const job = await db.get('SELECT id FROM employer_jobs WHERE id = ?', employerJobId);
   if (!job) return null;
 
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `INSERT OR IGNORE INTO employer_applications (id, employer_job_id, candidate_user_id, stage, note, updated_at, created_at)
-     VALUES (?, ?, ?, 'submitted', '', ?, ?)`
-  ).run(id, employerJobId, candidateUserId, now, now);
+     VALUES (?, ?, ?, 'submitted', '', ?, ?)`,
+    id,
+    employerJobId,
+    candidateUserId,
+    now,
+    now
+  );
 
-  return db
-    .prepare('SELECT * FROM employer_applications WHERE employer_job_id = ? AND candidate_user_id = ?')
-    .get(employerJobId, candidateUserId);
+  return db.get(
+    'SELECT * FROM employer_applications WHERE employer_job_id = ? AND candidate_user_id = ?',
+    employerJobId,
+    candidateUserId
+  );
 }
 
-export function discoverConsentedCandidates(employerUserId: string, skillQuery?: string) {
-  const db = getDb();
-  const emp = db.prepare('SELECT id FROM employers WHERE owner_user_id = ?').get(employerUserId) as
-    | { id: string }
-    | undefined;
+export async function discoverConsentedCandidates(employerUserId: string, skillQuery?: string) {
+  const db = getAsyncDb();
+  const emp = await db.get<{ id: string }>(
+    'SELECT id FROM employers WHERE owner_user_id = ?',
+    employerUserId
+  );
   if (!emp) return null;
 
-  const consentedUsers = db
-    .prepare('SELECT user_id FROM user_ecosystem_settings WHERE candidate_discovery_consent = 1')
-    .all() as Array<{ user_id: string }>;
+  const consentedUsers = await db.all<{ user_id: string }>(
+    'SELECT user_id FROM user_ecosystem_settings WHERE candidate_discovery_consent = 1'
+  );
 
-  const results = consentedUsers
-    .map((u) => {
-      const p = getCareerProfile(u.user_id);
-      const skills = [
-        ...p.skills.languages,
-        ...p.skills.frameworks,
-        ...p.skills.databases,
-        ...p.skills.technical,
-      ];
-      return {
-        userId: u.user_id,
-        fullName: p.personalInfo.fullName,
-        location: p.personalInfo.location,
-        careerStage: p.careerStage,
-        summary: p.professionalSummary.summary,
-        skills,
-      };
-    })
-    .filter(
+  const results = (
+    await Promise.all(
+      consentedUsers.map(async (u) => {
+        const p = await getCareerProfile(u.user_id);
+        const skills = [
+          ...p.skills.languages,
+          ...p.skills.frameworks,
+          ...p.skills.databases,
+          ...p.skills.technical,
+        ];
+        return {
+          userId: u.user_id,
+          fullName: p.personalInfo.fullName,
+          location: p.personalInfo.location,
+          careerStage: p.careerStage,
+          summary: p.professionalSummary.summary,
+          skills,
+        };
+      })
+    )
+  ).filter(
       (c) =>
         !skillQuery ||
         c.skills.some((s) => s.toLowerCase().includes(skillQuery.trim().toLowerCase()))
     );
 
-  logEcosystemAudit(
+  await logEcosystemAudit(
     employerUserId,
     'employer_discover_candidates',
     'employer',
@@ -561,11 +579,12 @@ export function discoverConsentedCandidates(employerUserId: string, skillQuery?:
 // 4. Ecosystem Settings (Multilingual, International, Consent, Integrations, Plans)
 // ==========================================
 
-export function getEcosystemSettings(userId: string) {
-  const db = getDb();
-  const row = db
-    .prepare('SELECT * FROM user_ecosystem_settings WHERE user_id = ?')
-    .get(userId) as Record<string, unknown> | undefined;
+export async function getEcosystemSettings(userId: string) {
+  const db = getAsyncDb();
+  const row = await db.get<Record<string, unknown>>(
+    'SELECT * FROM user_ecosystem_settings WHERE user_id = ?',
+    userId
+  );
 
   if (!row) {
     return {
@@ -596,7 +615,7 @@ export function getEcosystemSettings(userId: string) {
   };
 }
 
-export function updateEcosystemSettings(
+export async function updateEcosystemSettings(
   userId: string,
   patch: {
     preferredLanguage?: string;
@@ -607,7 +626,7 @@ export function updateEcosystemSettings(
     planTier?: string;
   }
 ) {
-  const current = getEcosystemSettings(userId);
+  const current = await getEcosystemSettings(userId);
   const next = {
     preferredLanguage: patch.preferredLanguage ?? current.preferredLanguage,
     country: patch.country ?? current.country,
@@ -620,9 +639,9 @@ export function updateEcosystemSettings(
     planTier: patch.planTier ?? current.planTier,
   };
   const now = new Date().toISOString();
-  const db = getDb();
+  const db = getAsyncDb();
 
-  db.prepare(
+  await db.run(
     `INSERT INTO user_ecosystem_settings (
       user_id, preferred_language, country, currency, candidate_discovery_consent, integrations_json, plan_tier, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -633,8 +652,7 @@ export function updateEcosystemSettings(
       candidate_discovery_consent = excluded.candidate_discovery_consent,
       integrations_json = excluded.integrations_json,
       plan_tier = excluded.plan_tier,
-      updated_at = excluded.updated_at`
-  ).run(
+      updated_at = excluded.updated_at`,
     userId,
     next.preferredLanguage,
     next.country,

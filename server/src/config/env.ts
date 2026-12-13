@@ -60,6 +60,10 @@ export function getIntegrationStatus() {
   const youtubeConfigured = cfg.youtubeApiKey.length > 0;
   const adzunaConfigured = cfg.adzunaAppId.length > 0 && cfg.adzunaAppKey.length > 0;
   const joobleConfigured = cfg.joobleApiKey.length > 0;
+  const himalayasKeyConfigured = Boolean((process.env.HIMALAYAS_API_KEY || '').trim());
+  const supabaseConfigured =
+    Boolean((process.env.SUPABASE_URL || '').trim()) &&
+    Boolean((process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim());
   const anyAiConfigured = geminiConfigured || groqConfigured;
 
   const activeProvider: AiProviderName | null =
@@ -86,6 +90,12 @@ export function getIntegrationStatus() {
     },
     integrations: {
       youtubeConfigured,
+      youth4workPublicApi: true,
+      himalayasPublicApi: true,
+      himalayasKeyConfigured,
+      greenhousePublicBoards: true,
+      leverPublicBoards: true,
+      supabaseStorageConfigured: supabaseConfigured,
       adzunaIndiaConfigured: adzunaConfigured,
       joobleIndiaConfigured: joobleConfigured,
       remotivePublicApi: true,
@@ -95,8 +105,8 @@ export function getIntegrationStatus() {
     missingRequired: anyAiConfigured ? [] : ['GEMINI_API_KEY or GROQ_API_KEY'],
     missingOptional: [
       ...(youtubeConfigured ? [] : ['YOUTUBE_API_KEY']),
-      ...(adzunaConfigured ? [] : ['ADZUNA_APP_ID / ADZUNA_APP_KEY (India city jobs)']),
-      ...(joobleConfigured ? [] : ['JOOBLE_API_KEY (India city jobs)']),
+      ...(himalayasKeyConfigured ? [] : ['HIMALAYAS_API_KEY (optional higher limit)']),
+      ...(supabaseConfigured ? [] : ['SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY (cloud storage)']),
     ],
   };
 }

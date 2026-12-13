@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import type { AssistantMessage } from '../types/index.js';
 import { getCareerProfile } from './profileService.js';
 import { listTargetJobs } from './jobService.js';
@@ -22,11 +22,12 @@ import {
 import { listMentoringSessions } from './ecosystemNetworkService.js';
 import { generateAiText, sanitizeUntrustedText } from './aiProviderService.js';
 
-export function listAssistantMessages(userId: string): AssistantMessage[] {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT id, role, content, created_at FROM assistant_messages WHERE user_id = ? ORDER BY created_at ASC')
-    .all(userId) as Array<{ id: string; role: string; content: string; created_at: string }>;
+export async function listAssistantMessages(userId: string): Promise<AssistantMessage[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<{ id: string; role: string; content: string; created_at: string }>(
+    'SELECT id, role, content, created_at FROM assistant_messages WHERE user_id = ? ORDER BY created_at ASC',
+    userId
+  );
 
   return rows.map((r) => ({
     id: r.id,
@@ -36,9 +37,9 @@ export function listAssistantMessages(userId: string): AssistantMessage[] {
   }));
 }
 
-export function clearAssistantMessages(userId: string): void {
-  const db = getDb();
-  db.prepare('DELETE FROM assistant_messages WHERE user_id = ?').run(userId);
+export async function clearAssistantMessages(userId: string): Promise<void> {
+  const db = getAsyncDb();
+  await db.run('DELETE FROM assistant_messages WHERE user_id = ?', userId);
 }
 
 export async function generateAssistantReply(
@@ -46,12 +47,12 @@ export async function generateAssistantReply(
   prompt: string
 ): Promise<AssistantMessage[]> {
   const snapshot = await getCareerSnapshot(userId);
-  const profile = getCareerProfile(userId);
-  const jobs = listTargetJobs(userId);
-  const roadmaps = listLearningRoadmaps(userId);
-  const assessments = listAssessmentAttempts(userId);
-  const mocks = listMockInterviews(userId);
-  const resumeVersions = listResumeVersions(userId);
+  const profile = await getCareerProfile(userId);
+  const jobs = await listTargetJobs(userId);
+  const roadmaps = await listLearningRoadmaps(userId);
+  const assessments = await listAssessmentAttempts(userId);
+  const mocks = await listMockInterviews(userId);
+  const resumeVersions = await listResumeVersions(userId);
 
   const lower = prompt.toLowerCase();
   const topJob = jobs[0] ?? null;
@@ -61,8 +62,8 @@ export async function generateAssistantReply(
 
   let aiReplyText: string | null = null;
   try {
-    const analytics = getComprehensiveCareerAnalytics(userId, '30d');
-    const goals = listCareerGoals(userId);
+    const analytics = await getComprehensiveCareerAnalytics(userId, '30d');
+    const goals = await listCareerGoals(userId);
     const contextPayload = {
       name: profile.personalInfo.fullName,
       careerStage: snapshot.profileSummary.careerStage,
@@ -108,8 +109,8 @@ export async function generateAssistantReply(
   if (aiReplyText) {
     lines.push(aiReplyText);
   } else if (lower.includes('mentor') || lower.includes('discuss with')) {
-    const sessions = listMentoringSessions(userId);
-    const transitions = listTransitionPlans(userId);
+    const sessions = await listMentoringSessions(userId);
+    const transitions = await listTransitionPlans(userId);
     lines.push('Here is what you can discuss in your next mentoring session:');
     if (profile.projects.length > 0) {
       lines.push(`- Review how you present your project **"${profile.projects[0].title}"** for target interviews.`);
@@ -123,7 +124,7 @@ export async function generateAssistantReply(
       lines.push(`\nYou currently have ${sessions.length} mentoring session(s) recorded.`);
     }
   } else if (lower.includes('showcase') || lower.includes('portfolio')) {
-    const portfolio = getPortfolioSettings(userId);
+    const portfolio = await getPortfolioSettings(userId);
     if (profile.projects.length === 0) {
       lines.push('Add projects in **My Career Profile** first, then configure your public showcase in **Career Portfolio**.');
     } else {
@@ -131,7 +132,7 @@ export async function generateAssistantReply(
       lines.push(`Your portfolio is currently **${portfolio.isPublic ? 'Public' : 'Private'}** (slug: \`${portfolio.slug}\`).`);
     }
   } else if (lower.includes('transition')) {
-    const transitions = listTransitionPlans(userId);
+    const transitions = await listTransitionPlans(userId);
     if (transitions.length === 0) {
       lines.push(
         'You have not created a Career Transition Plan yet. Open **Transition Planner** to compare your current role against a target role and generate milestones.'
@@ -143,7 +144,7 @@ export async function generateAssistantReply(
       lines.push(`- **Missing skills to build:** ${t.missingSkills.join(', ') || 'None'}`);
     }
   } else if (lower.includes('funnel') || lower.includes('interview call') || lower.includes('pattern') || lower.includes('application')) {
-    const analytics = getComprehensiveCareerAnalytics(userId, 'all');
+    const analytics = await getComprehensiveCareerAnalytics(userId, 'all');
     const apps = analytics.overview.applicationsSubmitted;
     if (apps === 0) {
       lines.push(
@@ -180,7 +181,7 @@ export async function generateAssistantReply(
     if (best.gaps.length > 0) lines.push(`- **Gaps to close:** ${best.gaps[0]}`);
     lines.push(`\n*Disclaimer:* ${best.disclaimer}`);
   } else if (lower.includes('frequently') || lower.includes('most common') || lower.includes('demand')) {
-    const analytics = getComprehensiveCareerAnalytics(userId, 'all');
+    const analytics = await getComprehensiveCareerAnalytics(userId, 'all');
     if (analytics.skillDemand.topRequestedSkills.length === 0) {
       lines.push('No job descriptions have been analyzed yet. Sync or save jobs to see skill demand.');
     } else {
@@ -201,7 +202,7 @@ export async function generateAssistantReply(
     }
   } else if (lower.includes('week') || lower.includes('focus') || lower.includes('priority')) {
     const actions = snapshot.recommendedNextActions;
-    const goals = listCareerGoals(userId);
+    const goals = await listCareerGoals(userId);
     if (actions.length === 0) {
       lines.push('No urgent next-best actions pending! You can set a new career goal in **Goals & Reports**.');
     } else {
@@ -312,7 +313,7 @@ export async function generateAssistantReply(
     );
   }
 
-  const db = getDb();
+  const db = getAsyncDb();
   const now1 = new Date().toISOString();
   const now2 = new Date(Date.now() + 1).toISOString();
   const userMsg: AssistantMessage = {
@@ -328,12 +329,24 @@ export async function generateAssistantReply(
     createdAt: now2,
   };
 
-  db.prepare(
-    'INSERT INTO assistant_messages (id, user_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)'
-  ).run(userMsg.id, userId, userMsg.role, userMsg.content, userMsg.createdAt);
-  db.prepare(
-    'INSERT INTO assistant_messages (id, user_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)'
-  ).run(assistantMsg.id, userId, assistantMsg.role, assistantMsg.content, assistantMsg.createdAt);
+  await db.transaction(async (tx) => {
+    await tx.run(
+      'INSERT INTO assistant_messages (id, user_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
+      userMsg.id,
+      userId,
+      userMsg.role,
+      userMsg.content,
+      userMsg.createdAt
+    );
+    await tx.run(
+      'INSERT INTO assistant_messages (id, user_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
+      assistantMsg.id,
+      userId,
+      assistantMsg.role,
+      assistantMsg.content,
+      assistantMsg.createdAt
+    );
+  });
 
   return [userMsg, assistantMsg];
 }

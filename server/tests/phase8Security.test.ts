@@ -121,7 +121,7 @@ describe('Phase 8 — Security & Reliability Hardening', () => {
     const { user } = (await regRes.json()) as { user: { id: string } };
 
     // Create a Bearer session and verify logout revokes it server-side
-    const session = createSession(user.id, false);
+    const session = await createSession(user.id, false);
     const meBefore = await fetch(`${baseUrl}/api/auth/me`, {
       headers: { Authorization: `Bearer ${session.token}` },
     });
@@ -139,7 +139,7 @@ describe('Phase 8 — Security & Reliability Hardening', () => {
     assert.equal(meAfter.status, 401);
 
     // Expired session must be rejected and purged
-    const expiredSession = createSession(user.id, false);
+    const expiredSession = await createSession(user.id, false);
     const db = getDb();
     db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').run(
       '2000-01-01T00:00:00.000Z',
@@ -186,10 +186,10 @@ describe('Phase 8 — Security & Reliability Hardening', () => {
        VALUES (?, ?, 'gemini', 'test-model', 'secret_feature_b', 10, 10, 20, 100, 1, '', ?)`
     ).run('log-b-only', userB.id, now);
 
-    const summaryA = getApiUsageSummary(userA.id);
+    const summaryA = await getApiUsageSummary(userA.id);
     assert.equal(summaryA.todayByFeature.length, 0);
 
-    const summaryB = getApiUsageSummary(userB.id);
+    const summaryB = await getApiUsageSummary(userB.id);
     assert.equal(summaryB.todayByFeature.length, 1);
 
     // Invalid types rejected at API boundary

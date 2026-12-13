@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import type { LearningRoadmap, RoadmapTask, SkillGapItem } from '../types/index.js';
 import { getCareerProfile } from './profileService.js';
 import { collectUserSkillSet, listTargetJobs } from './jobService.js';
@@ -7,7 +7,7 @@ import { listAssessmentAttempts } from './assessmentService.js';
 import { listMockInterviews } from './interviewService.js';
 import { getLearningRoadmap } from './roadmapService.js';
 import { getComprehensiveCareerAnalytics, type AnalyticsPeriod } from './careerAnalyticsService.js';
-import { invalidateCareerSnapshot } from './snapshotInvalidation.js';
+import { invalidateCareerSnapshotAsync } from './snapshotInvalidation.js';
 import {
   evaluateRoleReadinessFromSnapshot,
   getCareerSnapshot,
@@ -88,34 +88,39 @@ export async function getNextBestActions(userId: string): Promise<NextBestAction
   return snapshot.recommendedNextActions;
 }
 
-export function setNextBestActionState(
+export async function setNextBestActionState(
   userId: string,
   actionKey: string,
   status: 'completed' | 'dismissed'
-) {
-  const db = getDb();
+): Promise<void> {
+  const db = getAsyncDb();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `INSERT INTO next_best_actions_state (id, user_id, action_key, status, updated_at)
      VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(user_id, action_key) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`
-  ).run(crypto.randomUUID(), userId, actionKey, status, now);
-  invalidateCareerSnapshot(userId, 'next_action_state_updated');
+     ON CONFLICT(user_id, action_key) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+    crypto.randomUUID(),
+    userId,
+    actionKey,
+    status,
+    now
+  );
+  await invalidateCareerSnapshotAsync(userId, 'next_action_state_updated');
 }
 
 // ==========================================
 // Career Roadmap Evolution (Feature H)
 // ==========================================
 
-export function evolveRoadmapForNewRole(
+export async function evolveRoadmapForNewRole(
   userId: string,
   roadmapId: string,
   newTargetRole: string
-): LearningRoadmap | null {
-  const existing = getLearningRoadmap(userId, roadmapId);
+): Promise<LearningRoadmap | null> {
+  const existing = await getLearningRoadmap(userId, roadmapId);
   if (!existing) return null;
 
-  const profile = getCareerProfile(userId);
+  const profile = await getCareerProfile(userId);
   const userSkills = collectUserSkillSet(profile);
   const newRoleSkills = ROLE_SKILL_BENCHMARKS[newTargetRole] ?? [newTargetRole];
 
@@ -203,14 +208,20 @@ export function evolveRoadmapForNewRole(
 
   const now = new Date().toISOString();
   const newTitle = `${newTargetRole} Evolved Roadmap`;
-  const db = getDb();
-  db.prepare(
+  const db = getAsyncDb();
+  await db.run(
     `UPDATE learning_roadmaps
      SET title = ?, skill_gaps_json = ?, weeks_json = ?, updated_at = ?
-     WHERE id = ? AND user_id = ?`
-  ).run(newTitle, JSON.stringify(updatedGaps), JSON.stringify(evolvedWeeks), now, roadmapId, userId);
+     WHERE id = ? AND user_id = ?`,
+    newTitle,
+    JSON.stringify(updatedGaps),
+    JSON.stringify(evolvedWeeks),
+    now,
+    roadmapId,
+    userId
+  );
 
-  invalidateCareerSnapshot(userId, 'roadmap_evolved');
+  await invalidateCareerSnapshotAsync(userId, 'roadmap_evolved');
   return getLearningRoadmap(userId, roadmapId);
 }
 
@@ -257,19 +268,20 @@ function mapGoalRow(row: Record<string, unknown>): CareerGoal {
   };
 }
 
-export function listCareerGoals(userId: string): CareerGoal[] {
-  const db = getDb();
-  const rows = db
-    .prepare('SELECT * FROM career_goals WHERE user_id = ? ORDER BY created_at DESC')
-    .all(userId) as Array<Record<string, unknown>>;
+export async function listCareerGoals(userId: string): Promise<CareerGoal[]> {
+  const db = getAsyncDb();
+  const rows = await db.all<Record<string, unknown>>(
+    'SELECT * FROM career_goals WHERE user_id = ? ORDER BY created_at DESC',
+    userId
+  );
   return rows.map(mapGoalRow);
 }
 
-export function createCareerGoal(
+export async function createCareerGoal(
   userId: string,
   input: { title: string; targetRole?: string; targetDate?: string; milestones?: string[] }
-): CareerGoal {
-  const db = getDb();
+): Promise<CareerGoal> {
+  const db = getAsyncDb();
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const milestones: GoalMilestone[] = (input.milestones ?? [])
@@ -277,10 +289,9 @@ export function createCareerGoal(
     .filter(Boolean)
     .map((m) => ({ id: crypto.randomUUID(), title: m, completed: false }));
 
-  db.prepare(
+  await db.run(
     `INSERT INTO career_goals (id, user_id, title, target_role, target_date, milestones_json, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`
-  ).run(
+     VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
     id,
     userId,
     input.title.trim(),
@@ -291,17 +302,17 @@ export function createCareerGoal(
     now
   );
 
-  invalidateCareerSnapshot(userId, 'career_goal_created');
-  return listCareerGoals(userId).find((g) => g.id === id)!;
+  await invalidateCareerSnapshotAsync(userId, 'career_goal_created');
+  return (await listCareerGoals(userId)).find((g) => g.id === id)!;
 }
 
-export function toggleGoalMilestone(
+export async function toggleGoalMilestone(
   userId: string,
   goalId: string,
   milestoneId: string,
   completed: boolean
-): CareerGoal | null {
-  const goal = listCareerGoals(userId).find((g) => g.id === goalId);
+): Promise<CareerGoal | null> {
+  const goal = (await listCareerGoals(userId)).find((g) => g.id === goalId);
   if (!goal) return null;
 
   const updated = goal.milestones.map((m) =>
@@ -309,22 +320,25 @@ export function toggleGoalMilestone(
   );
   const allDone = updated.length > 0 && updated.every((m) => m.completed);
   const now = new Date().toISOString();
-  const db = getDb();
+  const db = getAsyncDb();
 
-  db.prepare(
-    'UPDATE career_goals SET milestones_json = ?, status = ?, updated_at = ? WHERE id = ? AND user_id = ?'
-  ).run(JSON.stringify(updated), allDone ? 'completed' : 'active', now, goalId, userId);
+  await db.run(
+    'UPDATE career_goals SET milestones_json = ?, status = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+    JSON.stringify(updated),
+    allDone ? 'completed' : 'active',
+    now,
+    goalId,
+    userId
+  );
 
-  invalidateCareerSnapshot(userId, 'career_goal_updated');
-  return listCareerGoals(userId).find((g) => g.id === goalId) ?? null;
+  await invalidateCareerSnapshotAsync(userId, 'career_goal_updated');
+  return (await listCareerGoals(userId)).find((g) => g.id === goalId) ?? null;
 }
 
-export function deleteCareerGoal(userId: string, goalId: string): boolean {
-  const db = getDb();
-  const res = db
-    .prepare('DELETE FROM career_goals WHERE id = ? AND user_id = ?')
-    .run(goalId, userId);
-  if (res.changes > 0) invalidateCareerSnapshot(userId, 'career_goal_deleted');
+export async function deleteCareerGoal(userId: string, goalId: string): Promise<boolean> {
+  const db = getAsyncDb();
+  const res = await db.run('DELETE FROM career_goals WHERE id = ? AND user_id = ?', goalId, userId);
+  if (res.changes > 0) await invalidateCareerSnapshotAsync(userId, 'career_goal_deleted');
   return res.changes > 0;
 }
 
@@ -338,10 +352,10 @@ export async function generateCareerGrowthReport(
   startDate?: string,
   endDate?: string
 ) {
-  const profile = getCareerProfile(userId);
-  const analytics = getComprehensiveCareerAnalytics(userId, period, startDate, endDate);
+  const profile = await getCareerProfile(userId);
+  const analytics = await getComprehensiveCareerAnalytics(userId, period, startDate, endDate);
   const actions = await getNextBestActions(userId);
-  const goals = listCareerGoals(userId);
+  const goals = await listCareerGoals(userId);
   const topRole = goals[0]?.targetRole || Object.keys(ROLE_SKILL_BENCHMARKS)[0];
   const readiness = await evaluateRoleReadiness(userId, topRole);
 
@@ -386,11 +400,12 @@ export async function generateCareerGrowthReport(
 // Analytics Privacy Preferences (Feature M)
 // ==========================================
 
-export function getAnalyticsPrivacy(userId: string) {
-  const db = getDb();
-  const row = db
-    .prepare('SELECT * FROM analytics_preferences WHERE user_id = ?')
-    .get(userId) as { include_in_trends: number; default_period: string; updated_at: string } | undefined;
+export async function getAnalyticsPrivacy(userId: string) {
+  const db = getAsyncDb();
+  const row = await db.get<{ include_in_trends: number; default_period: string; updated_at: string }>(
+    'SELECT * FROM analytics_preferences WHERE user_id = ?',
+    userId
+  );
 
   if (!row) {
     return { includeInTrends: true, defaultPeriod: '30d', updatedAt: new Date().toISOString() };
@@ -402,19 +417,23 @@ export function getAnalyticsPrivacy(userId: string) {
   };
 }
 
-export function updateAnalyticsPrivacy(
+export async function updateAnalyticsPrivacy(
   userId: string,
   input: { includeInTrends: boolean; defaultPeriod: string }
 ) {
-  const db = getDb();
+  const db = getAsyncDb();
   const now = new Date().toISOString();
-  db.prepare(
+  await db.run(
     `INSERT INTO analytics_preferences (user_id, include_in_trends, default_period, updated_at)
      VALUES (?, ?, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET
        include_in_trends = excluded.include_in_trends,
        default_period = excluded.default_period,
-       updated_at = excluded.updated_at`
-  ).run(userId, input.includeInTrends ? 1 : 0, input.defaultPeriod, now);
+       updated_at = excluded.updated_at`,
+    userId,
+    input.includeInTrends ? 1 : 0,
+    input.defaultPeriod,
+    now
+  );
   return getAnalyticsPrivacy(userId);
 }

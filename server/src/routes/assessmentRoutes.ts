@@ -15,12 +15,16 @@ import type { AssessmentCategory, DifficultyLevel } from '../types/index.js';
 export const assessmentRouter = Router();
 assessmentRouter.use(requireAuth);
 
-assessmentRouter.get('/meta', (req: AuthenticatedRequest, res) => {
-  res.json({
-    categories: getAssessmentCategories(),
-    attempts: listAssessmentAttempts(req.user!.id),
-    bookmarks: listBookmarkedAssessmentQuestions(req.user!.id),
-  });
+assessmentRouter.get('/meta', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    res.json({
+      categories: getAssessmentCategories(),
+      attempts: await listAssessmentAttempts(req.user!.id),
+      bookmarks: await listBookmarkedAssessmentQuestions(req.user!.id),
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 assessmentRouter.get('/questions', async (req: AuthenticatedRequest, res) => {
@@ -48,7 +52,7 @@ assessmentRouter.get('/questions', async (req: AuthenticatedRequest, res) => {
   res.json(result);
 });
 
-assessmentRouter.post('/submit', (req: AuthenticatedRequest, res) => {
+assessmentRouter.post('/submit', async (req: AuthenticatedRequest, res, next) => {
   const schema = z.object({
     category: z.string(),
     difficulty: z.enum(['beginner', 'intermediate', 'advanced', 'mixed']),
@@ -62,14 +66,18 @@ assessmentRouter.post('/submit', (req: AuthenticatedRequest, res) => {
     res.status(400).json({ error: 'Invalid assessment submission.' });
     return;
   }
-  const attempt = submitAssessmentAttempt(req.user!.id, {
-    ...parsed.data,
-    category: parsed.data.category as AssessmentCategory,
-  });
-  res.status(201).json({ attempt });
+  try {
+    const attempt = await submitAssessmentAttempt(req.user!.id, {
+      ...parsed.data,
+      category: parsed.data.category as AssessmentCategory,
+    });
+    res.status(201).json({ attempt });
+  } catch (err) {
+    next(err);
+  }
 });
 
-assessmentRouter.post('/bookmark', (req: AuthenticatedRequest, res) => {
+assessmentRouter.post('/bookmark', async (req: AuthenticatedRequest, res, next) => {
   const schema = z.object({
     questionId: z.string(),
     bookmarked: z.boolean(),
@@ -79,11 +87,15 @@ assessmentRouter.post('/bookmark', (req: AuthenticatedRequest, res) => {
     res.status(400).json({ error: 'Invalid bookmark request.' });
     return;
   }
-  const ok = toggleBookmarkAssessmentQuestion(
-    req.user!.id,
-    parsed.data.questionId,
-    parsed.data.bookmarked,
-    req.body?.question
-  );
-  res.json({ ok });
+  try {
+    const ok = await toggleBookmarkAssessmentQuestion(
+      req.user!.id,
+      parsed.data.questionId,
+      parsed.data.bookmarked,
+      req.body?.question
+    );
+    res.json({ ok });
+  } catch (err) {
+    next(err);
+  }
 });

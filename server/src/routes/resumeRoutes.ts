@@ -3,7 +3,7 @@ import multer from 'multer';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/authMiddleware.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
 import {
-  getActiveResume,
+  getActiveResumeAsync,
   getActiveResumeExtraction,
   removeActiveResume,
   ResumeServiceError,
@@ -27,15 +27,19 @@ const uploadRateLimiter = createRateLimiter({
 
 resumeRouter.use(requireAuth);
 
-resumeRouter.get('/', (req: AuthenticatedRequest, res) => {
-  const userId = req.user!.id;
-  const extraction = getActiveResumeExtraction(userId);
-  if (extraction) {
-    res.json(extraction);
-    return;
+resumeRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const userId = req.user!.id;
+    const extraction = await getActiveResumeExtraction(userId);
+    if (extraction) {
+      res.json(extraction);
+      return;
+    }
+    const resume = await getActiveResumeAsync(userId);
+    res.json({ resume, extractedProfile: null, warnings: [] });
+  } catch (err) {
+    next(err);
   }
-  const resume = getActiveResume(userId);
-  res.json({ resume, extractedProfile: null, warnings: [] });
 });
 
 resumeRouter.post('/upload', uploadRateLimiter, (req: AuthenticatedRequest, res) => {
@@ -86,7 +90,11 @@ resumeRouter.post('/upload', uploadRateLimiter, (req: AuthenticatedRequest, res)
   });
 });
 
-resumeRouter.delete('/', (req: AuthenticatedRequest, res) => {
-  const removed = removeActiveResume(req.user!.id);
-  res.json({ removed });
+resumeRouter.delete('/', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const removed = await removeActiveResume(req.user!.id);
+    res.json({ removed });
+  } catch (err) {
+    next(err);
+  }
 });

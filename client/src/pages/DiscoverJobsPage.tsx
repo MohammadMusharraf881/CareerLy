@@ -28,10 +28,34 @@ export function DiscoverJobsPage() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
-  // Filters
+  // Filters (default location: India)
   const [query, setQuery] = useState(() => searchParams.get('query') || '');
   const [companyFilter, setCompanyFilter] = useState(() => searchParams.get('company') || '');
-  const [location, setLocation] = useState(() => searchParams.get('location') || '');
+  const [location, setLocation] = useState(() => searchParams.get('location') || 'India');
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [liveJobs, setLiveJobs] = useState<
+    Array<{
+      id: string;
+      provider: string;
+      providerLabel: string;
+      title: string;
+      company: string;
+      location: string;
+      workplaceType: string;
+      employmentType: string | null;
+      salaryDisplay: string | null;
+      postedAt: string | null;
+      sourceUrl: string;
+      applicationUrl: string;
+      excerpt: string;
+    }>
+  >([]);
+  const [liveProviders, setLiveProviders] = useState<
+    Array<{ id: string; name: string; lastResultCount: number; lastError: string | null }>
+  >([]);
+  const [externalLinks, setExternalLinks] = useState<
+    Array<{ platform: string; url: string; label: string }>
+  >([]);
   const [experienceLevel, setExperienceLevel] = useState('');
   const [employmentType, setEmploymentType] = useState('');
   const [workArrangement, setWorkArrangement] = useState('');
@@ -79,6 +103,28 @@ export function DiscoverJobsPage() {
   useEffect(() => {
     runSearch();
   }, [sortBy]);
+
+  const handleLiveIndiaSearch = async () => {
+    setLiveLoading(true);
+    try {
+      const res = await api.discovery.liveSearch({
+        query: query || undefined,
+        location: location || 'India',
+        employmentType: employmentType || undefined,
+      });
+      setLiveJobs(res.jobs);
+      setLiveProviders(res.providers);
+      setExternalLinks(res.externalSearchLinks);
+      showToast(
+        `Live search returned ${res.total} listing(s) (${res.duplicatesRemoved} duplicates removed).`,
+        res.total > 0 ? 'success' : 'info'
+      );
+    } catch {
+      showToast('Live India provider search failed. Please retry.', 'error');
+    } finally {
+      setLiveLoading(false);
+    }
+  };
 
   const handleSync = async () => {
     setSyncing(true);
@@ -346,6 +392,101 @@ export function DiscoverJobsPage() {
           </select>
         </div>
       </form>
+
+      {/* External Search Links (Not Scraped) + Live India Provider Search */}
+      <section className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Live India Job Providers &amp; External Search
+            </h2>
+            <p className="text-xs text-slate-500">
+              Queries Youth4work (India), Himalayas (Remote India), Greenhouse &amp; Lever public boards. LinkedIn, Naukri, Indeed &amp; Unstop open directly as external searches (never scraped).
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={liveLoading}
+            onClick={handleLiveIndiaSearch}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 shrink-0"
+          >
+            <Search className="h-3.5 w-3.5" />
+            {liveLoading ? 'Searching Providers...' : 'Search Live India Feeds'}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-slate-500 font-medium">External search:</span>
+          {(externalLinks.length > 0
+            ? externalLinks
+            : [
+                { platform: 'LinkedIn Jobs', url: `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(query || 'software engineer')}&location=${encodeURIComponent(location || 'India')}`, label: 'LinkedIn Jobs' },
+                { platform: 'Naukri', url: `https://www.naukri.com/${encodeURIComponent((query || 'software-engineer').toLowerCase().replace(/\s+/g, '-'))}-jobs-in-${encodeURIComponent((location || 'india').toLowerCase().replace(/\s+/g, '-'))}`, label: 'Naukri' },
+                { platform: 'Indeed India', url: `https://in.indeed.com/jobs?q=${encodeURIComponent(query || 'software engineer')}&l=${encodeURIComponent(location || 'India')}`, label: 'Indeed India' },
+                { platform: 'Unstop', url: `https://unstop.com/jobs?searchTerm=${encodeURIComponent(query || 'software engineer')}`, label: 'Unstop' },
+              ]
+          ).map((ext) => (
+            <a
+              key={ext.platform}
+              href={ext.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+            >
+              {ext.platform} <ExternalLink className="h-3 w-3" />
+            </a>
+          ))}
+        </div>
+
+        {liveProviders.length > 0 && (
+          <div className="flex flex-wrap gap-2 pt-1">
+            {liveProviders.map((p) => (
+              <span
+                key={p.id}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium ${
+                  p.lastError ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-700'
+                }`}
+              >
+                {p.name}: {p.lastError ? `error (${p.lastError})` : `${p.lastResultCount} result(s)`}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {liveJobs.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+            {liveJobs.slice(0, 10).map((lj) => (
+              <div key={lj.id} className="rounded-lg border border-slate-200 p-3 flex flex-col gap-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">{lj.title}</p>
+                    <p className="text-xs text-slate-600">
+                      {lj.company} · {lj.location}
+                    </p>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold shrink-0">
+                    {lj.providerLabel}
+                  </span>
+                </div>
+                {lj.excerpt && <p className="text-xs text-slate-500 line-clamp-2">{lj.excerpt}</p>}
+                <div className="flex items-center justify-between pt-1 text-[11px]">
+                  <span className="text-slate-500">
+                    {lj.salaryDisplay || lj.employmentType || lj.workplaceType}
+                  </span>
+                  <a
+                    href={lj.applicationUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-indigo-600 font-semibold hover:underline"
+                  >
+                    Apply at Source <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Compare Bar */}
       {compareIds.length >= 2 && (

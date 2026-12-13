@@ -39,13 +39,15 @@ export class ApiError extends Error {
   }
 }
 
+const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api').replace(/\/$/, '');
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const isFormData = options.body instanceof FormData;
   const headers: Record<string, string> = isFormData
     ? {}
     : { 'Content-Type': 'application/json' };
 
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(`${API_BASE}${path}`, {
     ...options,
     credentials: 'include',
     headers: {
@@ -287,6 +289,59 @@ export const api = {
   },
 
   discovery: {
+    providers: () =>
+      request<{
+        providers: Array<{
+          id: string;
+          name: string;
+          enabled: boolean;
+          requiresApiKey: boolean;
+          configured: boolean;
+          coverageNote: string;
+          lastSuccessAt: string | null;
+          lastResultCount: number;
+          lastError: string | null;
+          rateLimitState: string;
+        }>;
+        externalSearchPlatforms: string[];
+      }>('/discovery/providers'),
+    liveSearch: (params: { query?: string; location?: string; employmentType?: string; page?: number }) => {
+      const sp = new URLSearchParams();
+      if (params.query) sp.set('query', params.query);
+      if (params.location) sp.set('location', params.location);
+      if (params.employmentType) sp.set('employmentType', params.employmentType);
+      if (params.page) sp.set('page', String(params.page));
+      return request<{
+        jobs: Array<{
+          id: string;
+          provider: string;
+          providerLabel: string;
+          title: string;
+          company: string;
+          location: string;
+          country: string;
+          workplaceType: string;
+          employmentType: string | null;
+          salaryDisplay: string | null;
+          experience: string | null;
+          postedAt: string | null;
+          sourceUrl: string;
+          applicationUrl: string;
+          excerpt: string;
+        }>;
+        total: number;
+        duplicatesRemoved: number;
+        providers: Array<{
+          id: string;
+          name: string;
+          lastResultCount: number;
+          lastError: string | null;
+        }>;
+        externalSearchLinks: Array<{ platform: string; url: string; label: string }>;
+        cached: boolean;
+        retrievedAt: string;
+      }>(`/discovery/live-search?${sp.toString()}`);
+    },
     sync: (query?: string, location?: string) =>
       request<{
         syncedCount: number;

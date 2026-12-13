@@ -1,4 +1,4 @@
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 import type {
   CareerSnapshot,
   ConsolidatedSkillOverview,
@@ -7,7 +7,7 @@ import type {
   SnapshotRecommendation,
 } from '../types/index.js';
 import { getCareerProfile } from './profileService.js';
-import { getActiveResume } from './resumeService.js';
+import { getActiveResumeAsync } from './resumeService.js';
 import { listTargetJobs } from './jobService.js';
 import { getJobPreferences } from './jobMatchingService.js';
 import { searchDiscoveredJobs } from './jobDiscoveryService.js';
@@ -183,23 +183,23 @@ export function evaluateRoleReadinessFromSnapshot(
   );
 }
 
-function assembleCareerSnapshot(
+async function assembleCareerSnapshot(
   userId: string,
   version: number,
   generatedAt: string,
   evidenceRecords: SkillEvidenceRecord[]
-): CareerSnapshot {
-  const db = getDb();
-  const profile = getCareerProfile(userId);
-  const activeResume = getActiveResume(userId);
-  const prefs = getJobPreferences(userId);
-  const targetJobs = listTargetJobs(userId);
-  const assessments = listAssessmentAttempts(userId);
-  const mocks = listMockInterviews(userId);
-  const interviewQuestions = listInterviewQuestions(userId);
-  const roadmaps = listLearningRoadmaps(userId);
-  const resumeVersions = listResumeVersions(userId);
-  const { jobs: discoveredJobs } = searchDiscoveredJobs({ limit: 200, includeExpired: true });
+): Promise<CareerSnapshot> {
+  const db = getAsyncDb();
+  const profile = await getCareerProfile(userId);
+  const activeResume = await getActiveResumeAsync(userId);
+  const prefs = await getJobPreferences(userId);
+  const targetJobs = await listTargetJobs(userId);
+  const assessments = await listAssessmentAttempts(userId);
+  const mocks = await listMockInterviews(userId);
+  const interviewQuestions = await listInterviewQuestions(userId);
+  const roadmaps = await listLearningRoadmaps(userId);
+  const resumeVersions = await listResumeVersions(userId);
+  const { jobs: discoveredJobs } = await searchDiscoveredJobs({ limit: 200, includeExpired: true });
 
   const consolidatedSkills = consolidateSkillEvidence(evidenceRecords);
   const skillsByNorm = new Map(consolidatedSkills.map((s) => [s.normalizedSkill, s]));
@@ -264,9 +264,10 @@ function assembleCareerSnapshot(
       ? Math.round(roadmaps.reduce((s, r) => s + r.progressPercentage, 0) / roadmaps.length)
       : 0;
 
-  const completedResourcesRows = db
-    .prepare('SELECT resource_id, skill FROM learning_resource_progress WHERE user_id = ? AND completed = 1')
-    .all(userId) as Array<{ resource_id: string; skill: string }>;
+  const completedResourcesRows = await db.all<{ resource_id: string; skill: string }>(
+    'SELECT resource_id, skill FROM learning_resource_progress WHERE user_id = ? AND completed = 1',
+    userId
+  );
 
   // Track learning lifecycle cleanly: not_started -> started -> completed -> assessed (verified)
   const learningSkillMap = new Map<
@@ -356,9 +357,14 @@ function assembleCareerSnapshot(
     'interviewing',
   ]);
 
-  const outcomesRows = db
-    .prepare('SELECT outcome, rejection_reason, interview_feedback FROM application_outcomes WHERE user_id = ?')
-    .all(userId) as Array<{ outcome: string; rejection_reason: string; interview_feedback: string }>;
+  const outcomesRows = await db.all<{
+    outcome: string;
+    rejection_reason: string;
+    interview_feedback: string;
+  }>(
+    'SELECT outcome, rejection_reason, interview_feedback FROM application_outcomes WHERE user_id = ?',
+    userId
+  );
 
   const submittedCount = targetJobs.filter((j) => APPLIED_STATUSES.has(j.status)).length;
   const interviewsCount = targetJobs.filter((j) =>
@@ -418,9 +424,10 @@ function assembleCareerSnapshot(
   );
 
   // Unified Next-Best-Action Recommendation Engine
-  const hiddenActionRows = db
-    .prepare('SELECT action_key FROM next_best_actions_state WHERE user_id = ?')
-    .all(userId) as Array<{ action_key: string }>;
+  const hiddenActionRows = await db.all<{ action_key: string }>(
+    'SELECT action_key FROM next_best_actions_state WHERE user_id = ?',
+    userId
+  );
   const hiddenKeys = new Set(hiddenActionRows.map((r) => r.action_key));
 
   const sortedMissing = Object.entries(missingFreq)
@@ -695,12 +702,16 @@ async function rebuildSnapshotInternal(
   userId: string,
   hooks?: SnapshotRebuildHooks
 ): Promise<CareerSnapshot> {
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT snapshot_json, version, stale_reason, generated_at FROM career_snapshots WHERE user_id = ?')
-    .get(userId) as
-    | { snapshot_json: string; version: number; stale_reason: string; generated_at: string }
-    | undefined;
+  const db = getAsyncDb();
+  const existing = await db.get<{
+    snapshot_json: string;
+    version: number;
+    stale_reason: string;
+    generated_at: string;
+  }>(
+    'SELECT snapshot_json, version, stale_reason, generated_at FROM career_snapshots WHERE user_id = ?',
+    userId
+  );
 
   const hasValidPrevious =
     Boolean(existing) &&
@@ -709,16 +720,16 @@ async function rebuildSnapshotInternal(
     existing!.generated_at.length > 0;
 
   try {
-    const evidence = syncUserSkillEvidence(userId);
+    const evidence = await syncUserSkillEvidence(userId);
     const nextVersion = (existing?.version ?? 0) + 1;
     const now = new Date().toISOString();
-    const snapshot = assembleCareerSnapshot(userId, nextVersion, now, evidence);
+    const snapshot = await assembleCareerSnapshot(userId, nextVersion, now, evidence);
 
     if (hooks?.beforePersist) {
       hooks.beforePersist();
     }
 
-    db.prepare(
+    await db.run(
       `INSERT INTO career_snapshots (user_id, snapshot_json, version, is_stale, stale_reason, generated_at, last_error, updated_at)
        VALUES (?, ?, ?, 0, '', ?, '', ?)
        ON CONFLICT(user_id) DO UPDATE SET
@@ -728,8 +739,13 @@ async function rebuildSnapshotInternal(
          stale_reason = '',
          generated_at = excluded.generated_at,
          last_error = '',
-         updated_at = excluded.updated_at`
-    ).run(userId, JSON.stringify(snapshot), nextVersion, now, now);
+         updated_at = excluded.updated_at`,
+      userId,
+      JSON.stringify(snapshot),
+      nextVersion,
+      now,
+      now
+    );
 
     return snapshot;
   } catch (err) {
@@ -737,9 +753,12 @@ async function rebuildSnapshotInternal(
     const now = new Date().toISOString();
 
     if (hasValidPrevious && existing) {
-      db.prepare(
-        'UPDATE career_snapshots SET is_stale = 1, last_error = ?, updated_at = ? WHERE user_id = ?'
-      ).run(safeError, now, userId);
+      await db.run(
+        'UPDATE career_snapshots SET is_stale = 1, last_error = ?, updated_at = ? WHERE user_id = ?',
+        safeError,
+        now,
+        userId
+      );
 
       const previous = JSON.parse(existing.snapshot_json) as CareerSnapshot;
       return {
@@ -760,18 +779,17 @@ async function rebuildSnapshotInternal(
  * - Coalesces concurrent lazy reads when stale onto a single serialized rebuild.
  */
 export async function getCareerSnapshot(userId: string): Promise<CareerSnapshot> {
-  const db = getDb();
-  const row = db
-    .prepare('SELECT snapshot_json, is_stale, stale_reason, last_error, generated_at FROM career_snapshots WHERE user_id = ?')
-    .get(userId) as
-    | {
-        snapshot_json: string;
-        is_stale: number;
-        stale_reason: string;
-        last_error: string;
-        generated_at: string;
-      }
-    | undefined;
+  const db = getAsyncDb();
+  const row = await db.get<{
+    snapshot_json: string;
+    is_stale: number;
+    stale_reason: string;
+    last_error: string;
+    generated_at: string;
+  }>(
+    'SELECT snapshot_json, is_stale, stale_reason, last_error, generated_at FROM career_snapshots WHERE user_id = ?',
+    userId
+  );
 
   if (row && row.is_stale === 0 && row.generated_at) {
     const cached = JSON.parse(row.snapshot_json) as CareerSnapshot;

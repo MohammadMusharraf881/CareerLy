@@ -64,8 +64,8 @@ describe('Phase 10 — India Job Market Correction & Company Directory', () => {
     });
   });
 
-  it('filters Bengaluru strictly, expands Delhi NCR, separates worldwide remote, and provides alternatives', () => {
-    normalizeAndUpsertJob({
+  it('filters Bengaluru strictly, expands Delhi NCR, separates worldwide remote, and provides alternatives', async () => {
+    await normalizeAndUpsertJob({
       externalId: 'blr-1',
       sourceName: 'Official Company Careers',
       sourceType: 'company_career_page',
@@ -79,7 +79,7 @@ describe('Phase 10 — India Job Market Correction & Company Directory', () => {
       publishedAt: new Date().toISOString(),
     });
 
-    normalizeAndUpsertJob({
+    await normalizeAndUpsertJob({
       externalId: 'hyd-1',
       sourceName: 'Official Company Careers',
       sourceType: 'company_career_page',
@@ -93,7 +93,7 @@ describe('Phase 10 — India Job Market Correction & Company Directory', () => {
       publishedAt: new Date().toISOString(),
     });
 
-    normalizeAndUpsertJob({
+    await normalizeAndUpsertJob({
       externalId: 'noida-1',
       sourceName: 'Official Company Careers',
       sourceType: 'company_career_page',
@@ -107,7 +107,7 @@ describe('Phase 10 — India Job Market Correction & Company Directory', () => {
       publishedAt: new Date().toISOString(),
     });
 
-    normalizeAndUpsertJob({
+    await normalizeAndUpsertJob({
       externalId: 'world-1',
       sourceName: 'Remotive Public API',
       sourceType: 'public_api',
@@ -121,17 +121,17 @@ describe('Phase 10 — India Job Market Correction & Company Directory', () => {
       publishedAt: new Date().toISOString(),
     });
 
-    const blrResults = searchDiscoveredJobs({ location: 'Bengaluru' });
+    const blrResults = await searchDiscoveredJobs({ location: 'Bengaluru' });
     assert.equal(blrResults.total, 1);
     assert.equal(blrResults.jobs[0].company, 'Razorpay');
 
     // Alias 'Bangalore' returns the same Bengaluru job
-    const bangaloreAlias = searchDiscoveredJobs({ location: 'Bangalore' });
+    const bangaloreAlias = await searchDiscoveredJobs({ location: 'Bangalore' });
     assert.equal(bangaloreAlias.total, 1);
     assert.equal(bangaloreAlias.jobs[0].company, 'Razorpay');
 
     // Delhi NCR includes Noida
-    const ncrResults = searchDiscoveredJobs({ location: 'Delhi NCR' });
+    const ncrResults = await searchDiscoveredJobs({ location: 'Delhi NCR' });
     assert.equal(ncrResults.total, 1);
     assert.equal(ncrResults.jobs[0].company, 'Adobe');
 
@@ -152,14 +152,14 @@ describe('Phase 10 — India Job Market Correction & Company Directory', () => {
     );
 
     // City with zero verified openings returns alternatives and explanatory message
-    const emptyJaipur = searchDiscoveredJobs({ location: 'Jaipur' });
+    const emptyJaipur = await searchDiscoveredJobs({ location: 'Jaipur' });
     assert.equal(emptyJaipur.total, 0);
     assert.ok(emptyJaipur.alternatives.includes('Remote — India'));
     assert.ok(emptyJaipur.emptyMessage.includes('Jaipur'));
   });
 
-  it('deduplicates repeated listings cleanly', () => {
-    const first = normalizeAndUpsertJob({
+  it('deduplicates repeated listings cleanly', async () => {
+    const first = await normalizeAndUpsertJob({
       externalId: 'dup-a',
       sourceName: 'Source A',
       sourceType: 'public_api',
@@ -171,7 +171,7 @@ describe('Phase 10 — India Job Market Correction & Company Directory', () => {
       description: 'Java Spring Boot microservices role.',
       publishedAt: new Date().toISOString(),
     });
-    const second = normalizeAndUpsertJob({
+    const second = await normalizeAndUpsertJob({
       externalId: 'dup-b',
       sourceName: 'Source B',
       sourceType: 'public_api',
@@ -186,7 +186,7 @@ describe('Phase 10 — India Job Market Correction & Company Directory', () => {
     assert.equal(first.id, second.id);
   });
 
-  it('serves curated Indian & global-in-India companies with no duplicates and evidence-based hiring status', () => {
+  it('serves curated Indian & global-in-India companies with no duplicates and evidence-based hiring status', async () => {
     const seen = new Set<string>();
     for (const c of INDIA_COMPANIES_DIRECTORY) {
       const key = normalizeCompanyKey(c.name);
@@ -195,7 +195,7 @@ describe('Phase 10 — India Job Market Correction & Company Directory', () => {
       assert.ok(c.careersUrl.startsWith('https://'), `Invalid careers URL for ${c.name}`);
     }
 
-    const companies = listCompanies();
+    const companies = await listCompanies();
     const names = new Set(companies.map((c) => c.name));
     for (const mustHave of ['TCS', 'Infosys', 'Flipkart', 'Razorpay', 'Google', 'Microsoft', 'Amazon', 'Accenture', 'JPMorgan Chase']) {
       assert.ok(names.has(mustHave), `Missing curated company ${mustHave}`);
@@ -209,7 +209,7 @@ describe('Phase 10 — India Job Market Correction & Company Directory', () => {
     assert.equal(tcs.isActivelyHiring, false);
     assert.equal(tcs.openOpportunitiesCount, 0);
 
-    const hiringOnly = listCompanies({ hiringOnly: true });
+    const hiringOnly = await listCompanies({ hiringOnly: true });
     assert.ok(hiringOnly.every((c) => c.openOpportunitiesCount > 0));
   });
 

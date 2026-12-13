@@ -3,7 +3,7 @@ import { GoogleGenAI } from '@google/genai';
 import Groq from 'groq-sdk';
 import type { z } from 'zod';
 import { getConfig, getIntegrationStatus, type AiProviderName } from '../config/env.js';
-import { getDb } from '../db/database.js';
+import { getAsyncDb } from '../db/dbAdapter.js';
 
 export class AiUnavailableError extends Error {
   code: 'NO_API_KEY' | 'DAILY_LIMIT_REACHED' | 'RATE_LIMITED' | 'PROVIDER_ERROR' | 'INVALID_JSON';
@@ -35,16 +35,17 @@ export function redactSecrets(msg: string): string {
   return out;
 }
 
-function getTodayUsageCount(): number {
-  const db = getDb();
+async function getTodayUsageCount(): Promise<number> {
+  const db = getAsyncDb();
   const todayPrefix = new Date().toISOString().slice(0, 10);
-  const row = db
-    .prepare('SELECT COUNT(*) as cnt FROM api_usage_logs WHERE created_at LIKE ? AND success = 1')
-    .get(`${todayPrefix}%`) as { cnt: number } | undefined;
-  return row?.cnt ?? 0;
+  const row = await db.get<{ cnt: number }>(
+    'SELECT COUNT(*) as cnt FROM api_usage_logs WHERE created_at LIKE ? AND success = 1',
+    `${todayPrefix}%`
+  );
+  return Number(row?.cnt ?? 0);
 }
 
-function logUsage(entry: {
+async function logUsage(entry: {
   userId?: string;
   provider: string;
   model: string;
@@ -55,14 +56,13 @@ function logUsage(entry: {
   latencyMs: number;
   success: boolean;
   errorCode?: string;
-}) {
+}): Promise<void> {
   try {
-    const db = getDb();
-    db.prepare(
+    const db = getAsyncDb();
+    await db.run(
       `INSERT INTO api_usage_logs (
         id, user_id, provider, model, feature, prompt_tokens, completion_tokens, total_tokens, latency_ms, success, error_code, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       crypto.randomUUID(),
       entry.userId ?? null,
       entry.provider,
@@ -81,48 +81,44 @@ function logUsage(entry: {
   }
 }
 
-export function getApiUsageSummary(userId?: string) {
-  const db = getDb();
+export async function getApiUsageSummary(userId?: string) {
+  const db = getAsyncDb();
   const cfg = getConfig();
   const todayPrefix = new Date().toISOString().slice(0, 10);
 
-  const todayCount = getTodayUsageCount();
-  const totalRow = (
-    userId
-      ? db
-          .prepare(
-            'SELECT COUNT(*) as calls, COALESCE(SUM(total_tokens), 0) as tokens FROM api_usage_logs WHERE user_id = ?'
-          )
-          .get(userId)
-      : db
-          .prepare('SELECT COUNT(*) as calls, COALESCE(SUM(total_tokens), 0) as tokens FROM api_usage_logs')
-          .get()
-  ) as { calls: number; tokens: number };
+  const todayCount = await getTodayUsageCount();
+  const totalRow = userId
+    ? await db.get<{ calls: number; tokens: number }>(
+        'SELECT COUNT(*) as calls, COALESCE(SUM(total_tokens), 0) as tokens FROM api_usage_logs WHERE user_id = ?',
+        userId
+      )
+    : await db.get<{ calls: number; tokens: number }>(
+        'SELECT COUNT(*) as calls, COALESCE(SUM(total_tokens), 0) as tokens FROM api_usage_logs'
+      );
 
   const byFeature = userId
-    ? db
-        .prepare(
-          `SELECT feature, COUNT(*) as calls, COALESCE(SUM(total_tokens), 0) as tokens
-           FROM api_usage_logs
-           WHERE created_at LIKE ? AND user_id = ?
-           GROUP BY feature`
-        )
-        .all(`${todayPrefix}%`, userId)
-    : db
-        .prepare(
-          `SELECT feature, COUNT(*) as calls, COALESCE(SUM(total_tokens), 0) as tokens
-           FROM api_usage_logs
-           WHERE created_at LIKE ?
-           GROUP BY feature`
-        )
-        .all(`${todayPrefix}%`);
+    ? await db.all(
+        `SELECT feature, COUNT(*) as calls, COALESCE(SUM(total_tokens), 0) as tokens
+         FROM api_usage_logs
+         WHERE created_at LIKE ? AND user_id = ?
+         GROUP BY feature`,
+        `${todayPrefix}%`,
+        userId
+      )
+    : await db.all(
+        `SELECT feature, COUNT(*) as calls, COALESCE(SUM(total_tokens), 0) as tokens
+         FROM api_usage_logs
+         WHERE created_at LIKE ?
+         GROUP BY feature`,
+        `${todayPrefix}%`
+      );
 
   return {
     todayCalls: todayCount,
     dailyLimit: cfg.aiDailyRequestLimit,
     remainingToday: Math.max(0, cfg.aiDailyRequestLimit - todayCount),
-    totalCalls: totalRow?.calls ?? 0,
-    totalTokens: totalRow?.tokens ?? 0,
+    totalCalls: Number(totalRow?.calls ?? 0),
+    totalTokens: Number(totalRow?.tokens ?? 0),
     todayByFeature: byFeature,
   };
 }
@@ -232,7 +228,7 @@ export async function generateAiText(options: {
   }
 
   const cfg = getConfig();
-  if (getTodayUsageCount() >= cfg.aiDailyRequestLimit) {
+  if ((await getTodayUsageCount()) >= cfg.aiDailyRequestLimit) {
     throw new AiUnavailableError(
       `Daily AI request limit (${cfg.aiDailyRequestLimit}) reached to protect your free-tier quota.`,
       'DAILY_LIMIT_REACHED'
@@ -299,7 +295,7 @@ export async function generateStructuredAiJson<T>(options: {
   }
 
   const cfg = getConfig();
-  if (getTodayUsageCount() >= cfg.aiDailyRequestLimit) {
+  if ((await getTodayUsageCount()) >= cfg.aiDailyRequestLimit) {
     throw new AiUnavailableError(
       `Daily AI request limit (${cfg.aiDailyRequestLimit}) reached to protect your free-tier quota.`,
       'DAILY_LIMIT_REACHED'

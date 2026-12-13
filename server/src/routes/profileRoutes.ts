@@ -108,12 +108,12 @@ const profileSchema = z.object({
   ),
 });
 
-profileRouter.get('/', (req: AuthenticatedRequest, res) => {
-  const profile = getCareerProfile(req.user!.id);
+profileRouter.get('/', async (req: AuthenticatedRequest, res) => {
+  const profile = await getCareerProfile(req.user!.id);
   res.json({ profile });
 });
 
-profileRouter.put('/', (req: AuthenticatedRequest, res) => {
+profileRouter.put('/', async (req: AuthenticatedRequest, res) => {
   const markResumeSaved = Boolean(req.body?.markResumeSaved);
   const candidate = req.body?.profile ?? req.body;
   const parsed = profileSchema.safeParse(candidate);
@@ -124,7 +124,7 @@ profileRouter.put('/', (req: AuthenticatedRequest, res) => {
     return;
   }
 
-  const saved = saveCareerProfile(
+  const saved = await saveCareerProfile(
     req.user!.id,
     parsed.data as CareerProfileData,
     markResumeSaved
