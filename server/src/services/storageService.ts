@@ -139,5 +139,11 @@ export function getStorageProvider(): StorageProvider {
   if (supabaseUrl && serviceRoleKey) {
     return new SupabaseStorageProvider(supabaseUrl, serviceRoleKey, bucket);
   }
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1') {
+    throw new Error(
+      'Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in production/Vercel environment. ' +
+        'Local filesystem storage is unavailable on serverless platforms.'
+    );
+  }
   return new LocalStorageProvider();
 }

@@ -338,7 +338,7 @@ export async function createTransitionPlan(
 
   await db.run(
     `INSERT INTO transition_plans (
-      id, user_id, transition_type, current_role, target_role,
+      id, user_id, transition_type, "current_role", target_role,
       transferable_skills_json, missing_skills_json, recommended_projects_json, milestones_json, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,

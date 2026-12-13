@@ -22,10 +22,18 @@ import { requireAuth, type AuthenticatedRequest } from './middleware/authMiddlew
 
 function parseAllowedOrigins(): string[] {
   const raw = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
-  return raw
+  const origins = raw
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
+
+  if (process.env.VERCEL_URL) {
+    origins.push(`https://${process.env.VERCEL_URL.replace(/^https?:\/\//, '')}`);
+  }
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+    origins.push(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.replace(/^https?:\/\//, '')}`);
+  }
+  return Array.from(new Set(origins));
 }
 
 export function createApp() {
@@ -33,7 +41,7 @@ export function createApp() {
   app.disable('x-powered-by');
 
   const allowedOrigins = parseAllowedOrigins();
-  const isProd = process.env.NODE_ENV === 'production';
+  const isProd = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
   if (isProd) {
     app.set('trust proxy', 1);
   }

@@ -15,7 +15,7 @@ export const resumeRouter = Router();
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 8 * 1024 * 1024, // Hard cap at 8MB so our 5MB validator returns a clean error message
+    fileSize: 4 * 1024 * 1024 + 128 * 1024, // Slightly over 4 MB so our validator returns a clean error message within Vercel's 4.5 MB limit
   },
 });
 
@@ -47,7 +47,7 @@ resumeRouter.post('/upload', uploadRateLimiter, (req: AuthenticatedRequest, res)
     if (multerErr) {
       if (multerErr instanceof multer.MulterError && multerErr.code === 'LIMIT_FILE_SIZE') {
         res.status(400).json({
-          error: 'File size exceeds the 5 MB limit.',
+          error: 'File size exceeds the 4 MB limit.',
           stage: 'upload_failed',
         });
         return;

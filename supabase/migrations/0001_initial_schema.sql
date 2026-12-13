@@ -1,7 +1,9 @@
 -- =============================================================================
 -- Careerly — Supabase PostgreSQL Initial Schema (41 Tables)
--- Mirrors server/src/db/database.ts (SQLite -> PostgreSQL, idempotent DDL).
--- Run in Supabase SQL Editor on a fresh Free-tier project.
+-- Exact mirror of server/src/db/database.ts (idempotent DDL + RLS lockdown).
+-- Architecture: Custom auth + server-side PostgreSQL via SUPABASE_DB_URL.
+-- RLS is enabled with NO anon/authenticated policies (default-deny on PostgREST).
+-- Zero destructive statements (no DROP, TRUNCATE, DELETE, or ALTER DROP).
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS users (
@@ -72,6 +74,7 @@ CREATE TABLE IF NOT EXISTS target_jobs (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_target_jobs_user ON target_jobs(user_id);
 
 CREATE TABLE IF NOT EXISTS resume_versions (
   id TEXT PRIMARY KEY,
@@ -80,22 +83,29 @@ CREATE TABLE IF NOT EXISTS resume_versions (
   version_name TEXT NOT NULL,
   base_profile_json TEXT NOT NULL,
   updated_profile_json TEXT NOT NULL,
-  analysis_json TEXT NOT NULL,
   suggestions_json TEXT NOT NULL,
+  missing_keywords_json TEXT NOT NULL,
+  weak_bullet_count INTEGER NOT NULL DEFAULT 0,
+  sections_needing_work_json TEXT NOT NULL,
+  change_history_json TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_resume_versions_user ON resume_versions(user_id);
 
 CREATE TABLE IF NOT EXISTS learning_roadmaps (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   target_job_id TEXT REFERENCES target_jobs(id) ON DELETE SET NULL,
   title TEXT NOT NULL,
-  target_completion_date TEXT,
-  roadmap_json TEXT NOT NULL,
+  target_date TEXT NOT NULL DEFAULT '',
+  hours_per_week INTEGER NOT NULL DEFAULT 8,
+  skill_gaps_json TEXT NOT NULL,
+  weeks_json TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_learning_roadmaps_user ON learning_roadmaps(user_id);
 
 CREATE TABLE IF NOT EXISTS interview_questions (
   id TEXT PRIMARY KEY,
@@ -103,15 +113,16 @@ CREATE TABLE IF NOT EXISTS interview_questions (
   target_job_id TEXT REFERENCES target_jobs(id) ON DELETE SET NULL,
   category TEXT NOT NULL,
   difficulty TEXT NOT NULL,
-  question_text TEXT NOT NULL,
-  evaluation_focus TEXT NOT NULL,
-  answer_framework TEXT NOT NULL,
+  question TEXT NOT NULL,
+  framework TEXT NOT NULL,
   sample_answer TEXT NOT NULL,
+  evaluating TEXT NOT NULL,
   follow_up_questions_json TEXT NOT NULL,
   source_context TEXT NOT NULL,
-  is_bookmarked INTEGER NOT NULL DEFAULT 0,
+  bookmarked INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_interview_questions_user ON interview_questions(user_id);
 
 CREATE TABLE IF NOT EXISTS interview_practice_history (
   id TEXT PRIMARY KEY,
@@ -128,31 +139,31 @@ CREATE TABLE IF NOT EXISTS mock_interviews (
   target_job_id TEXT REFERENCES target_jobs(id) ON DELETE SET NULL,
   role_title TEXT NOT NULL,
   categories_json TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'in_progress',
   time_limit_minutes INTEGER,
-  questions_json TEXT NOT NULL,
-  current_index INTEGER NOT NULL DEFAULT 0,
+  turns_json TEXT NOT NULL,
   summary_json TEXT,
-  difficulty TEXT NOT NULL DEFAULT 'intermediate',
-  mode TEXT NOT NULL DEFAULT 'text',
-  started_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'in_progress',
+  created_at TEXT NOT NULL,
   completed_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_mock_interviews_user ON mock_interviews(user_id);
 
 CREATE TABLE IF NOT EXISTS assessment_attempts (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   category TEXT NOT NULL,
   difficulty TEXT NOT NULL,
+  total_questions INTEGER NOT NULL,
+  correct_count INTEGER NOT NULL,
+  accuracy INTEGER NOT NULL,
+  time_taken_seconds INTEGER NOT NULL,
   questions_json TEXT NOT NULL,
   answers_json TEXT NOT NULL,
-  score INTEGER NOT NULL,
-  total_questions INTEGER NOT NULL,
-  accuracy_percent DOUBLE PRECISION NOT NULL,
   weak_topics_json TEXT NOT NULL,
-  time_spent_seconds INTEGER NOT NULL DEFAULT 0,
+  recommendations_json TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_assessment_attempts_user ON assessment_attempts(user_id);
 
 CREATE TABLE IF NOT EXISTS bookmarked_assessment_questions (
   id TEXT PRIMARY KEY,
@@ -182,14 +193,14 @@ CREATE TABLE IF NOT EXISTS discovered_jobs (
   title TEXT NOT NULL,
   company TEXT NOT NULL,
   company_url TEXT NOT NULL DEFAULT '',
-  industry TEXT NOT NULL DEFAULT '',
+  industry TEXT NOT NULL DEFAULT 'Technology',
   location TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL DEFAULT '',
   country TEXT NOT NULL DEFAULT 'India',
   work_arrangement TEXT NOT NULL DEFAULT 'onsite',
   employment_type TEXT NOT NULL DEFAULT 'full_time',
-  experience_level TEXT NOT NULL DEFAULT '1-3',
+  experience_level TEXT NOT NULL DEFAULT '0-1',
   salary_min_lpa DOUBLE PRECISION,
   salary_max_lpa DOUBLE PRECISION,
   salary_display TEXT NOT NULL DEFAULT '',
@@ -199,14 +210,16 @@ CREATE TABLE IF NOT EXISTS discovered_jobs (
   published_at TEXT,
   deadline_at TEXT,
   last_checked_at TEXT NOT NULL,
-  freshness_status TEXT NOT NULL DEFAULT 'active',
-  verification_status TEXT NOT NULL DEFAULT 'source_confirmed',
+  freshness_status TEXT NOT NULL DEFAULT 'unconfirmed',
+  verification_status TEXT NOT NULL DEFAULT 'unverified_source',
   suspicious_flags_json TEXT NOT NULL DEFAULT '[]',
   is_flagged INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   UNIQUE(source_name, external_id)
 );
 CREATE INDEX IF NOT EXISTS idx_discovered_jobs_location ON discovered_jobs(city, country);
+CREATE INDEX IF NOT EXISTS idx_discovered_jobs_title ON discovered_jobs(title);
+CREATE INDEX IF NOT EXISTS idx_discovered_jobs_company ON discovered_jobs(company);
 
 CREATE TABLE IF NOT EXISTS companies (
   id TEXT PRIMARY KEY,
@@ -226,10 +239,11 @@ CREATE TABLE IF NOT EXISTS job_preferences (
   target_roles_json TEXT NOT NULL DEFAULT '[]',
   preferred_industries_json TEXT NOT NULL DEFAULT '[]',
   preferred_locations_json TEXT NOT NULL DEFAULT '[]',
-  work_arrangements_json TEXT NOT NULL DEFAULT '[]',
-  employment_types_json TEXT NOT NULL DEFAULT '[]',
-  experience_level TEXT NOT NULL DEFAULT 'fresher',
-  expected_salary_lpa DOUBLE PRECISION,
+  min_salary_lpa DOUBLE PRECISION,
+  preferred_arrangements_json TEXT NOT NULL DEFAULT '[]',
+  preferred_employment_types_json TEXT NOT NULL DEFAULT '[]',
+  notice_period TEXT NOT NULL DEFAULT '',
+  immediate_joiner INTEGER NOT NULL DEFAULT 0,
   career_goals TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL
 );
@@ -266,6 +280,7 @@ CREATE TABLE IF NOT EXISTS job_activity_log (
   metadata_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_job_activity_user ON job_activity_log(user_id, action);
 
 CREATE TABLE IF NOT EXISTS application_status_history (
   id TEXT PRIMARY KEY,
@@ -275,6 +290,7 @@ CREATE TABLE IF NOT EXISTS application_status_history (
   to_status TEXT NOT NULL,
   changed_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_app_status_hist_user ON application_status_history(user_id, target_job_id);
 
 CREATE TABLE IF NOT EXISTS application_outcomes (
   id TEXT PRIMARY KEY,
@@ -286,12 +302,13 @@ CREATE TABLE IF NOT EXISTS application_outcomes (
   response_days INTEGER,
   recorded_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_app_outcomes_user ON application_outcomes(user_id);
 
 CREATE TABLE IF NOT EXISTS next_best_actions_state (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   action_key TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'active',
+  status TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE(user_id, action_key)
 );
@@ -300,18 +317,19 @@ CREATE TABLE IF NOT EXISTS career_goals (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
-  target_role TEXT NOT NULL,
-  target_date TEXT,
-  status TEXT NOT NULL DEFAULT 'active',
+  target_role TEXT NOT NULL DEFAULT '',
+  target_date TEXT NOT NULL DEFAULT '',
   milestones_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'active',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_career_goals_user ON career_goals(user_id);
 
 CREATE TABLE IF NOT EXISTS analytics_preferences (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  analytics_enabled INTEGER NOT NULL DEFAULT 1,
-  exclude_from_benchmarks INTEGER NOT NULL DEFAULT 1,
+  include_in_trends INTEGER NOT NULL DEFAULT 1,
+  default_period TEXT NOT NULL DEFAULT '30d',
   updated_at TEXT NOT NULL
 );
 
@@ -328,6 +346,10 @@ CREATE TABLE IF NOT EXISTS learning_resource_progress (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   resource_id TEXT NOT NULL,
+  skill TEXT NOT NULL,
+  title TEXT NOT NULL,
+  url TEXT NOT NULL,
+  provider TEXT NOT NULL,
   completed INTEGER NOT NULL DEFAULT 0,
   evidence_note TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL,
@@ -340,7 +362,7 @@ CREATE TABLE IF NOT EXISTS mentors (
   name TEXT NOT NULL,
   intro TEXT NOT NULL,
   industry TEXT NOT NULL,
-  current_role TEXT NOT NULL,
+  "current_role" TEXT NOT NULL,
   expertise_json TEXT NOT NULL,
   years_experience INTEGER NOT NULL DEFAULT 0,
   topics_json TEXT NOT NULL,
@@ -437,7 +459,7 @@ CREATE TABLE IF NOT EXISTS transition_plans (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   transition_type TEXT NOT NULL,
-  current_role TEXT NOT NULL,
+  "current_role" TEXT NOT NULL,
   target_role TEXT NOT NULL,
   transferable_skills_json TEXT NOT NULL,
   missing_skills_json TEXT NOT NULL,
@@ -512,3 +534,61 @@ CREATE TABLE IF NOT EXISTS career_snapshots (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_career_snapshots_stale ON career_snapshots(user_id, is_stale);
+
+-- =============================================================================
+-- Security Lockdown for Custom Auth + Server-Side PostgreSQL Architecture
+-- Enable RLS with NO anon/authenticated policies (default-deny on PostgREST).
+-- Careerly backend connects as DB owner / service role via SUPABASE_DB_URL.
+-- =============================================================================
+DO $$
+DECLARE
+  tbl TEXT;
+  all_tables TEXT[] := ARRAY[
+    'users',
+    'sessions',
+    'resumes',
+    'resume_extractions',
+    'career_profiles',
+    'target_jobs',
+    'resume_versions',
+    'learning_roadmaps',
+    'interview_questions',
+    'interview_practice_history',
+    'mock_interviews',
+    'assessment_attempts',
+    'bookmarked_assessment_questions',
+    'assistant_messages',
+    'discovered_jobs',
+    'companies',
+    'job_preferences',
+    'job_alerts',
+    'job_alert_notifications',
+    'job_activity_log',
+    'application_status_history',
+    'application_outcomes',
+    'next_best_actions_state',
+    'career_goals',
+    'analytics_preferences',
+    'career_portfolios',
+    'learning_resource_progress',
+    'mentors',
+    'mentoring_sessions',
+    'institutions',
+    'institution_memberships',
+    'institution_opportunities',
+    'employers',
+    'employer_jobs',
+    'employer_applications',
+    'transition_plans',
+    'user_ecosystem_settings',
+    'ecosystem_audit_logs',
+    'api_usage_logs',
+    'skill_evidence',
+    'career_snapshots'
+  ];
+BEGIN
+  FOREACH tbl IN ARRAY all_tables LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', tbl);
+    EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon, authenticated;', tbl);
+  END LOOP;
+END $$;

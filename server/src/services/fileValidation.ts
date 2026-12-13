@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-export const MAX_RESUME_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_RESUME_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB (fits safely inside Vercel's 4.5 MB serverless limit)
 
 export type SupportedResumeType = 'application/pdf' | 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
@@ -43,7 +43,7 @@ export function validateResumeFile(originalFilename: string, buffer: Buffer): Fi
   if (buffer.length > MAX_RESUME_SIZE_BYTES) {
     return {
       valid: false,
-      error: `File size exceeds the 5 MB limit (${(buffer.length / (1024 * 1024)).toFixed(2)} MB uploaded).`,
+      error: `File size exceeds the 4 MB limit (${(buffer.length / (1024 * 1024)).toFixed(2)} MB uploaded).`,
     };
   }
 

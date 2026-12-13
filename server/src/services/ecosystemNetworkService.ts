@@ -58,14 +58,14 @@ export async function registerMentorProfile(
 
   await db.run(
     `INSERT INTO mentors (
-      id, user_id, name, intro, industry, current_role, expertise_json, years_experience,
+      id, user_id, name, intro, industry, "current_role", expertise_json, years_experience,
       topics_json, languages_json, availability, pricing_display, profile_url, verification_status, is_reported, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unverified', 0, ?)
     ON CONFLICT(user_id) DO UPDATE SET
       name = excluded.name,
       intro = excluded.intro,
       industry = excluded.industry,
-      current_role = excluded.current_role,
+      "current_role" = excluded."current_role",
       expertise_json = excluded.expertise_json,
       years_experience = excluded.years_experience,
       topics_json = excluded.topics_json,
@@ -165,7 +165,7 @@ export async function requestMentoringSession(
 export async function listMentoringSessions(userId: string) {
   const db = getAsyncDb();
   const rows = await db.all<Record<string, unknown>>(
-    `SELECT ms.*, m.name as mentor_name, m.current_role as mentor_role
+    `SELECT ms.*, m.name as mentor_name, m."current_role" as mentor_role
      FROM mentoring_sessions ms
      JOIN mentors m ON m.id = ms.mentor_id
      WHERE ms.mentee_user_id = ? OR m.user_id = ?

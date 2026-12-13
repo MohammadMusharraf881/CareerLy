@@ -93,8 +93,18 @@ export function ResumePage() {
     loadResumeState();
   }, []);
 
+  const MAX_RESUME_BYTES = 4 * 1024 * 1024;
+
   const handleFileSelect = (file: File | null) => {
     if (!file) return;
+    if (file.size > MAX_RESUME_BYTES) {
+      setSelectedFile(null);
+      setErrorMsg(
+        `File size exceeds the 4 MB limit (${(file.size / (1024 * 1024)).toFixed(2)} MB selected). Please compress your PDF or DOCX and try again.`
+      );
+      setWorkflowState('upload_failed');
+      return;
+    }
     setErrorMsg('');
     setSelectedFile(file);
     setWorkflowState('selected');
@@ -307,7 +317,7 @@ export function ResumePage() {
               browse your device
             </button>
           </p>
-          <p className="mt-1 text-xs text-slate-500">Supported formats: PDF (.pdf) and Word (.docx) up to 5 MB</p>
+          <p className="mt-1 text-xs text-slate-500">Supported formats: PDF (.pdf) and Word (.docx) up to 4 MB</p>
 
           <input
             ref={fileInputRef}
