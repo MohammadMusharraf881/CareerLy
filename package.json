@@ -2,6 +2,7 @@
   "name": "careerly",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "Careerly - AI-powered career development and job application management platform",
   "engines": {
     "node": ">=22.5.0"
