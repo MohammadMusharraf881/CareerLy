@@ -39,6 +39,36 @@ const loginSchema = z.object({
   rememberMe: z.boolean().optional(),
 });
 
+function sanitizeErrorMessage(msg: string): string {
+  return msg
+    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[REDACTED_DB_URL]')
+    .replace(/(password|secret|token|key)=[^\s&'"]+/gi, '$1=[REDACTED]')
+    .slice(0, 240);
+}
+
+function logAuthRouteError(action: string, err: unknown): void {
+  const e = (err && typeof err === 'object' ? err : {}) as {
+    name?: string;
+    code?: string;
+    errno?: string | number;
+    syscall?: string;
+    severity?: string;
+    table?: string;
+    constraint?: string;
+    message?: string;
+  };
+  console.error(`[auth-error] ${action}`, {
+    name: e.name || 'Error',
+    code: e.code || null,
+    errno: e.errno ?? null,
+    syscall: e.syscall || null,
+    severity: e.severity || null,
+    table: e.table || null,
+    constraint: e.constraint || null,
+    message: typeof e.message === 'string' ? sanitizeErrorMessage(e.message) : null,
+  });
+}
+
 function setSessionCookie(res: import('express').Response, token: string, expiresAt: string, rememberMe: boolean) {
   res.cookie(SESSION_COOKIE_NAME, token, {
     ...getSessionCookieOptions(),
@@ -62,6 +92,12 @@ authRouter.post('/register', authRateLimiter, async (req, res) => {
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
+    const pgCode = (err as { code?: string } | null)?.code;
+    if (pgCode === '23505') {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+    logAuthRouteError('register', err);
     res.status(500).json({ error: 'Unable to create account right now. Please try again.' });
   }
 });
@@ -82,6 +118,7 @@ authRouter.post('/login', authRateLimiter, async (req, res) => {
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
+    logAuthRouteError('login', err);
     res.status(500).json({ error: 'Unable to log in right now. Please try again.' });
   }
 });
@@ -115,6 +152,7 @@ authRouter.patch('/account', requireAuth, async (req: AuthenticatedRequest, res)
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
+    logAuthRouteError('updateAccount', err);
     res.status(500).json({ error: 'Failed to update account details.' });
   }
 });
@@ -136,6 +174,7 @@ authRouter.delete('/account', requireAuth, async (req: AuthenticatedRequest, res
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
+    logAuthRouteError('deleteAccount', err);
     res.status(500).json({ error: 'Failed to delete account.' });
   }
 });
