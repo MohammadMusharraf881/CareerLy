@@ -202,10 +202,12 @@ export function AppLayout() {
   const renderSidebar = (isMobile = false) => (
     <div className="flex flex-col h-full bg-white border-r border-slate-200 w-64">
       <div className="h-16 flex items-center gap-2.5 px-5 border-b border-slate-200 shrink-0">
-        <div className="h-8 w-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-bold text-sm shadow-sm">
-          C
-        </div>
-        <span className="text-lg font-bold tracking-tight text-slate-900">Careerly</span>
+        <Link to="/" className="flex items-center gap-2.5 hover:opacity-90">
+          <div className="h-8 w-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-bold text-sm shadow-sm">
+            C
+          </div>
+          <span className="text-lg font-bold tracking-tight text-slate-900">Careerly</span>
+        </Link>
         {isMobile ? (
           <button
             type="button"

@@ -1,13 +1,24 @@
 import React, { Suspense, lazy } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider } from './context/ToastContext';
 import { AppLayout } from './components/AppLayout';
 import { LoadingSkeleton } from './components/ui/StateBanner';
 
-// Keep auth entry routes eagerly loaded for instant first paint; lazy-load feature routes
+// Keep public & auth entry routes eagerly loaded for instant first paint; lazy-load workspace routes
+import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
+
+const PublicFeaturesPage = lazy(() =>
+  import('./pages/PublicFeaturesPage').then((m) => ({ default: m.PublicFeaturesPage }))
+);
+const HowItWorksPage = lazy(() =>
+  import('./pages/HowItWorksPage').then((m) => ({ default: m.HowItWorksPage }))
+);
+const NotFoundPage = lazy(() =>
+  import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage }))
+);
 
 const DashboardPage = lazy(() =>
   import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
@@ -99,8 +110,15 @@ function RouteFallback() {
   );
 }
 
+function sanitizeInternalNext(raw: string | null | undefined): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return '/dashboard';
+  if (raw === '/login' || raw === '/register') return '/dashboard';
+  return raw;
+}
+
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
+  const location = useLocation();
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-500">
@@ -109,13 +127,25 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
     );
   }
   if (!user) {
-    return <Navigate to="/login" replace />;
+    const requestedPath = `${location.pathname}${location.search}`;
+    const nextParam = encodeURIComponent(requestedPath);
+    return (
+      <Navigate
+        to={`/login?next=${nextParam}`}
+        replace
+        state={{
+          from: requestedPath,
+          reason: 'Please sign in or create a free account to access this Careerly workspace feature.',
+        }}
+      />
+    );
   }
   return <>{children}</>;
 }
 
 function RedirectIfAuth({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
+  const location = useLocation();
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-500">
@@ -124,7 +154,10 @@ function RedirectIfAuth({ children }: { children: React.ReactNode }) {
     );
   }
   if (user) {
-    return <Navigate to="/dashboard" replace />;
+    const params = new URLSearchParams(location.search);
+    const fromState = (location.state as { from?: string } | null)?.from;
+    const target = sanitizeInternalNext(fromState || params.get('next'));
+    return <Navigate to={target} replace />;
   }
   return <>{children}</>;
 }
@@ -136,6 +169,12 @@ export function App() {
         <BrowserRouter>
           <Suspense fallback={<RouteFallback />}>
             <Routes>
+              {/* Public homepage & informational walkthrough */}
+              <Route path="/" element={<LandingPage />} />
+              <Route path="/features" element={<PublicFeaturesPage />} />
+              <Route path="/how-it-works" element={<HowItWorksPage />} />
+              <Route path="/p/:slug" element={<PublicPortfolioPage />} />
+
               <Route
                 path="/login"
                 element={
@@ -152,8 +191,6 @@ export function App() {
                   </RedirectIfAuth>
                 }
               />
-
-              <Route path="/p/:slug" element={<PublicPortfolioPage />} />
 
               <Route
                 element={
@@ -190,7 +227,7 @@ export function App() {
                 <Route path="/settings" element={<SettingsPage />} />
               </Route>
 
-              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+              <Route path="*" element={<NotFoundPage />} />
             </Routes>
           </Suspense>
         </BrowserRouter>

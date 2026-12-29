@@ -1,14 +1,31 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { Eye, EyeOff, ArrowRight, AlertCircle } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Eye, EyeOff, ArrowLeft, ArrowRight, AlertCircle, Info } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { ApiError } from '../api/client';
+
+function getSafeNextPath(search: string, stateFrom?: string): string {
+  const raw = stateFrom || new URLSearchParams(search).get('next');
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw === '/login' || raw === '/register') {
+    return '/dashboard';
+  }
+  return raw;
+}
 
 export function RegisterPage() {
   const { register } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
+  const routeState = location.state as { from?: string; reason?: string } | null;
+  const nextPath = getSafeNextPath(location.search, routeState?.from);
+  const redirectNotice =
+    routeState?.reason ||
+    (new URLSearchParams(location.search).get('next')
+      ? 'Create a free Careerly account to continue to your requested workspace feature.'
+      : '');
+  const loginLink = nextPath !== '/dashboard' ? `/login?next=${encodeURIComponent(nextPath)}` : '/login';
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -54,7 +71,7 @@ export function RegisterPage() {
         termsAccepted,
       });
       showToast('Account created! Welcome to Careerly.', 'success');
-      navigate('/dashboard');
+      navigate(nextPath, { replace: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to create account.');
     } finally {
@@ -65,18 +82,38 @@ export function RegisterPage() {
   return (
     <div className="min-h-screen flex flex-col justify-center items-center bg-slate-50 px-4 py-12">
       <div className="w-full max-w-md">
-        <div className="flex items-center justify-center gap-2.5 mb-8">
+        <div className="mb-4 text-center">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Back to Careerly Home</span>
+          </Link>
+        </div>
+
+        <Link to="/" className="flex items-center justify-center gap-2.5 mb-8">
           <div className="h-10 w-10 rounded-xl bg-indigo-600 flex items-center justify-center text-white font-bold text-lg shadow-sm">
             C
           </div>
           <span className="text-2xl font-bold tracking-tight text-slate-900">Careerly</span>
-        </div>
+        </Link>
 
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8">
           <h1 className="text-xl font-semibold text-slate-900">Create your Careerly account</h1>
           <p className="mt-1 text-sm text-slate-500">
             Turn your resume into a structured, reusable career profile.
           </p>
+
+          {redirectNotice && (
+            <div
+              role="status"
+              className="mt-5 flex items-start gap-2.5 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-sm text-indigo-900"
+            >
+              <Info className="h-4 w-4 text-indigo-600 shrink-0 mt-0.5" />
+              <span>{redirectNotice}</span>
+            </div>
+          )}
 
           {error && (
             <div
@@ -188,7 +225,7 @@ export function RegisterPage() {
 
           <p className="mt-6 text-center text-sm text-slate-600">
             Already have an account?{' '}
-            <Link to="/login" className="font-semibold text-indigo-600 hover:text-indigo-700">
+            <Link to={loginLink} className="font-semibold text-indigo-600 hover:text-indigo-700">
               Sign in
             </Link>
           </p>
